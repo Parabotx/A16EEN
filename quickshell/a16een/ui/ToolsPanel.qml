@@ -85,14 +85,16 @@ PanelWindow {
         Math.round((root.screenHeight - (root.navbarDockHeight + root.navbarShortcutStackHeight)) / 2) + 2
     )
     readonly property int popupWidth: root.page === "ai" ? Math.min(430, root.screenWidth - 16)
-        : ((root.page === "data-meter" || root.page === "screen-time") ? 360 : 322)
+        : (root.page === "reflection" ? Math.min(410, root.screenWidth - 16)
+        : ((root.page === "data-meter" || root.page === "screen-time") ? 360 : 322))
     readonly property int popupHeight: root.page === "ai" ? 590
-        : (root.page === "tools" ? 460
+        : (root.page === "reflection" ? 610
+        : (root.page === "tools" ? 530
         : (root.page === "stash" ? 388
         : (root.page === "monitor" ? 310
         : (root.page === "calculator" ? 420
         : (root.page === "screen-time" ? 420
-        : (root.page === "data-meter" ? 390 : 316))))))
+        : (root.page === "data-meter" ? 390 : 316)))))))
     property var monitorStats: null
     property string monitorError: ""
     readonly property var monitorMetrics: [
@@ -135,6 +137,7 @@ PanelWindow {
         { id: "updates", label: "Updates", detail: "A16EEN + system updates", icon: "download.svg" },
         { id: "app-locker", label: "App Locker", detail: "Password-gated app launches", icon: "lock.svg" },
         { id: "sessions", label: "Session Snapshots", detail: "Restore your open apps", icon: "layers.svg" },
+        { id: "reflection", label: "Reflection", detail: "Review days, weeks & progress", icon: "book-open.svg" },
         { id: "ai", label: "A16EEN AI", detail: "Tell your desktop what to do", icon: "bot.svg" }
     ]
 
@@ -596,19 +599,21 @@ PanelWindow {
                             visible: root.page !== "ai"
                             iconPath: Qt.resolvedUrl(root.page === "stash"
                                 ? "../assets/icons/lucide-archive.svg"
-                                : (root.page === "monitor"
-                                    ? "../assets/icons/lucide-activity.svg"
-                                    : (root.page === "calculator"
-                                        ? "../assets/icons/lucide-calculator.svg"
-                                        : (root.page === "updates"
-                                            ? "../assets/icons/download.svg"
-                                            : (root.page === "app-locker"
-                                                ? "../assets/icons/lock.svg"
-                                                : (root.page === "sessions"
-                                                    ? "../assets/icons/layers.svg"
-                                                    : ((root.page === "data-meter" || root.page === "screen-time")
-                                                        ? "../assets/icons/lucide-activity.svg"
-                                                        : "../assets/icons/lucide-toolbox.svg")))))))
+                                : (root.page === "reflection"
+                                    ? "../assets/icons/book-open.svg"
+                                    : (root.page === "monitor"
+                                        ? "../assets/icons/lucide-activity.svg"
+                                        : (root.page === "calculator"
+                                            ? "../assets/icons/lucide-calculator.svg"
+                                            : (root.page === "updates"
+                                                ? "../assets/icons/download.svg"
+                                                : (root.page === "app-locker"
+                                                    ? "../assets/icons/lock.svg"
+                                                    : (root.page === "sessions"
+                                                        ? "../assets/icons/layers.svg"
+                                                        : ((root.page === "data-meter" || root.page === "screen-time")
+                                                            ? "../assets/icons/lucide-activity.svg"
+                                                            : "../assets/icons/lucide-toolbox.svg"))))))))
                             iconColor: activePopupCardStyle.iconColor
                         }
 
@@ -656,13 +661,14 @@ PanelWindow {
                         Text {
                             width: parent.width
                             text: root.page === "stash" ? "NEST"
+                                : (root.page === "reflection" ? "REFLECTION"
                                 : (root.page === "monitor" ? "SYSTEM MONITOR"
                                 : (root.page === "calculator" ? "CALCULATOR"
                                 : (root.page === "screen-time" ? "SCREEN TIME"
                                 : (root.page === "updates" ? "UPDATES"
                                 : (root.page === "app-locker" ? "APP LOCKER"
                                 : (root.page === "sessions" ? "SESSION SNAPSHOTS"
-                                : (root.page === "ai" ? "A16EEN AI" : (root.page === "data-meter" ? "DATA METER" : "QUICK TOOLS"))))))))
+                                : (root.page === "ai" ? "A16EEN AI" : (root.page === "data-meter" ? "DATA METER" : "QUICK TOOLS")))))))))
                             color: activePopupCardStyle.textColor
                             font.pixelSize: 10
                             font.weight: Font.DemiBold
@@ -674,13 +680,14 @@ PanelWindow {
                             width: parent.width
                             text: root.page === "stash"
                                 ? "Your hidden windows, ready to return"
+                                : (root.page === "reflection" ? "A private place to learn from each day"
                                 : (root.page === "monitor" ? "Live usage while this card is open"
                                 : (root.page === "calculator" ? "Quick calculations, no waiting"
                                 : (root.page === "screen-time" ? "Today, week and month · active window time"
                                 : (root.page === "updates" ? "Daily checks for A16EEN and Arch packages"
                                 : (root.page === "app-locker" ? "Password gate for selected app launches"
                                 : (root.page === "sessions" ? "Restore an earlier app workspace"
-                                : (root.page === "ai" ? "Gemini-powered desktop operator" : "Useful actions, one click away")))))))
+                                : (root.page === "ai" ? "Gemini-powered desktop operator" : "Useful actions, one click away"))))))))
                             color: activePopupCardStyle.mutedTextColor
                             font.pixelSize: 8
                             elide: Text.ElideRight
@@ -1602,6 +1609,19 @@ PanelWindow {
                             cursorShape: Qt.PointingHandCursor
                             onClicked: root.dataMeterToggleRequested(!root.dataMeterEnabled)
                         }
+                    }
+                }
+
+                Loader {
+                    id: reflectionPageLoader
+                    active: root.page === "reflection"
+                    visible: root.page === "reflection"
+                    width: parent.width
+                    height: root.page === "reflection" ? Math.max(300, parent.height - 54) : 0
+                    source: Qt.resolvedUrl("ReflectionPage.qml")
+                    onLoaded: {
+                        if (item)
+                            item.palette = activePopupCardStyle
                     }
                 }
 
