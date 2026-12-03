@@ -50,12 +50,13 @@ with tempfile.TemporaryDirectory() as temporary:
         "monthly": True,
         "monthly_day": "last",
     }
+    # Use a fixed local date so opt-in and reminder boundaries are deterministic.
+    env["A16EEN_REFLECTION_TODAY"] = "2026-12-02"
     result, configured = run(env, "reflection", "settings", json.dumps(settings))
     assert result.returncode == 0
     assert configured["settings"] == settings
 
     # First activation establishes a baseline; it must not ask for earlier days.
-    env["A16EEN_REFLECTION_TODAY"] = "2026-12-02"
     _, first_start = run(env, "reflection", "startup")
     assert first_start["pending"] == []
 
