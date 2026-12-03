@@ -1075,8 +1075,14 @@ def reflection_save_settings(raw: str | None) -> int:
         value = json.loads(raw)
     except (TypeError, ValueError):
         return emit({"ok": False, "message": "Settings were not valid JSON."}, 2)
+    was_enabled = store["settings"]["enabled"]
     store["settings"] = reflection_clean_settings(value)
     if not store["settings"]["enabled"]:
+        store["pending"] = []
+    elif not was_enabled:
+        # Enabling the feature establishes a clean baseline. Do not prompt for
+        # a day that began before the user opted into Reflection.
+        store["last_seen_date"] = reflection_today().isoformat()
         store["pending"] = []
     atomic_json(REFLECTION_FILE, store)
     return emit({"ok": True, "settings": store["settings"]})
