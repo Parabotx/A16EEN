@@ -421,7 +421,7 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                     }
 
-                    Item { width: 1; height: 1; Layout.fillWidth: true }
+                    Item { width: Math.max(8, parent.width - 160); height: 1 }
 
                     Rectangle {
                         width: 100
@@ -458,7 +458,7 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                     }
 
-                    Item { width: 1; height: 1; Layout.fillWidth: true }
+                    Item { width: Math.max(8, parent.width - 160); height: 1 }
 
                     Rectangle {
                         width: 100
@@ -505,7 +505,7 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                 }
 
-                Item { width: 1; height: 1; Layout.fillWidth: true }
+                Item { width: Math.max(8, parent.width - 160); height: 1 }
 
                 Rectangle {
                     width: 90
