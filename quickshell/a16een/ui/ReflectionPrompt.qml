@@ -310,7 +310,7 @@ PanelWindow {
                 Flickable {
                     id: promptFlick
                     width: parent.width
-                    height: Math.max(160, parent.height - 190)
+                    height: Math.max(120, parent.height - 235)
                     contentWidth: width
                     contentHeight: promptFields.implicitHeight
                     clip: true
@@ -476,6 +476,6 @@ PanelWindow {
 
     onVisibleChanged: {
         if (visible)
-            Qt.callLater(() => forceActiveFocus())
+            Qt.callLater(() => card.forceActiveFocus())
     }
 }
