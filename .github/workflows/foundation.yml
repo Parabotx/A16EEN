@@ -99,7 +99,7 @@ jobs:
           grep -Fq 'id: "reflection"' quickshell/a16een/ui/ToolsPanel.qml
           grep -Fq 'ReflectionPage.qml' quickshell/a16een/ui/ToolsPanel.qml
           grep -Fq 'ReflectionPrompt {' quickshell/a16een/shell.qml
-          grep -Fq 'reflection startup' scripts/a16een-quick-tools
+          grep -Fq 'def reflection_startup()' scripts/a16een-quick-tools
           grep -Fq 'CHECK NOW' quickshell/a16een/ui/QuickToolsPage.qml
           grep -Fq '"--force"' quickshell/a16een/ui/QuickToolsPage.qml
           grep -Fq 'protectedAppRequested' quickshell/a16een/ui/Launcher.qml
