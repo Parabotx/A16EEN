@@ -87,6 +87,7 @@ jobs:
           python3 tests/test_ai_assistant.py
           python3 -m py_compile scripts/a16een-quick-tools
           python3 tests/test_quick_tools.py
+          python3 tests/test_reflections.py
           python3 -m py_compile scripts/a16een-lockscreen-auth
           python3 tests/test_lockscreen_auth.py
           python3 tests/test_lockscreen_integration.py
@@ -95,6 +96,10 @@ jobs:
           grep -Fq 'QuickToolsWindow {' quickshell/a16een/shell.qml
           grep -Fq 'QuickToolsPage.qml' quickshell/a16een/ui/QuickToolsWindow.qml
           grep -Fq 'id: "updates"' quickshell/a16een/ui/ToolsPanel.qml
+          grep -Fq 'id: "reflection"' quickshell/a16een/ui/ToolsPanel.qml
+          grep -Fq 'ReflectionPage.qml' quickshell/a16een/ui/ToolsPanel.qml
+          grep -Fq 'ReflectionPrompt {' quickshell/a16een/shell.qml
+          grep -Fq 'reflection startup' scripts/a16een-quick-tools
           grep -Fq 'CHECK NOW' quickshell/a16een/ui/QuickToolsPage.qml
           grep -Fq '"--force"' quickshell/a16een/ui/QuickToolsPage.qml
           grep -Fq 'protectedAppRequested' quickshell/a16een/ui/Launcher.qml
