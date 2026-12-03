@@ -1691,7 +1691,7 @@ ShellRoot {
             root.openQuickToolWindow(id, "")
             return
         }
-        if (["calculator", "monitor", "stash", "data-meter", "screen-time", "ai"].includes(id)) {
+        if (["calculator", "monitor", "stash", "data-meter", "screen-time", "reflection", "ai"].includes(id)) {
             root.openToolsPage(id)
             return
         }
@@ -2398,4 +2398,12 @@ ShellRoot {
             onCloseRequested: root.batteryPopupOpen = false
         }
     }
+    // Check the local Reflection schedule after each desktop startup. The
+    // prompt window remains hidden unless a due review is returned.
+    ReflectionPrompt {
+        modelData: root.primaryScreen
+        navbarPosition: root.navbarPosition
+        dockVisible: !root.secureLockActive && (!root.focusedWindowFullscreen || root.navbarRevealed)
+    }
+
 }
