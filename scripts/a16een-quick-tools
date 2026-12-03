@@ -17,7 +17,8 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+import calendar
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,8 @@ STATE_DIR = STATE_HOME / "a16een"
 UPDATE_CACHE = STATE_DIR / "quick-tools-updates.json"
 LOCKER_FILE = STATE_DIR / "app-locker.json"
 SNAPSHOTS_FILE = STATE_DIR / "session-snapshots.json"
+REFLECTION_FILE = STATE_DIR / "reflections.json"
+MAX_REFLECTION_ENTRIES = 365
 CACHE_SECONDS = 24 * 60 * 60
 MAX_MANUAL_SNAPSHOTS = 30
 PASSWORD_MIN_LENGTH = 6
@@ -873,6 +876,328 @@ def snapshot_command(args: list[str]) -> int:
     return emit({"ok": False, "message": "Usage: snapshot {list|auto|save <name>|restore <id>|delete <id>}"}, 2)
 
 
+
+def reflection_default_store() -> dict[str, Any]:
+    return {
+        "version": 1,
+        "settings": {
+            "enabled": False,
+            "daily": True,
+            "weekly": True,
+            "weekly_day": 6,
+            "monthly": False,
+            "monthly_day": "last",
+        },
+        "last_seen_date": None,
+        "pending": [],
+        "dismissed": [],
+        "entries": [],
+    }
+
+
+def reflection_clean_settings(value: Any) -> dict[str, Any]:
+    defaults = reflection_default_store()["settings"]
+    source = value if isinstance(value, dict) else {}
+    result = {
+        "enabled": source.get("enabled") is True,
+        "daily": source.get("daily") is not False,
+        "weekly": source.get("weekly") is not False,
+        "monthly": source.get("monthly") is True,
+        "weekly_day": 6,
+        "monthly_day": "last",
+    }
+    try:
+        weekday = int(source.get("weekly_day", 6))
+        if 0 <= weekday <= 6:
+            result["weekly_day"] = weekday
+    except (TypeError, ValueError):
+        pass
+    month_day = source.get("monthly_day", "last")
+    if month_day == "last":
+        result["monthly_day"] = "last"
+    else:
+        try:
+            parsed_day = int(month_day)
+            if 1 <= parsed_day <= 28:
+                result["monthly_day"] = parsed_day
+        except (TypeError, ValueError):
+            pass
+    return result
+
+
+def reflection_store() -> dict[str, Any]:
+    fallback = reflection_default_store()
+    store = read_json(REFLECTION_FILE, fallback)
+    if store.get("version") != 1:
+        store = fallback
+    store["settings"] = reflection_clean_settings(store.get("settings"))
+    if not isinstance(store.get("pending"), list):
+        store["pending"] = []
+    if not isinstance(store.get("dismissed"), list):
+        store["dismissed"] = []
+    if not isinstance(store.get("entries"), list):
+        store["entries"] = []
+    store["pending"] = [
+        item for item in store["pending"]
+        if isinstance(item, dict) and isinstance(item.get("id"), str)
+    ]
+    store["entries"] = [
+        item for item in store["entries"]
+        if isinstance(item, dict) and isinstance(item.get("id"), str)
+    ]
+    store["dismissed"] = [
+        item for item in store["dismissed"] if isinstance(item, str)
+    ][-500:]
+    last_seen = store.get("last_seen_date")
+    if last_seen is not None:
+        try:
+            date.fromisoformat(str(last_seen))
+        except ValueError:
+            store["last_seen_date"] = None
+    return store
+
+
+def reflection_today() -> date:
+    # A small override makes the scheduling rules deterministic in regression tests.
+    override = os.environ.get("A16EEN_REFLECTION_TODAY", "").strip()
+    if override:
+        try:
+            return date.fromisoformat(override)
+        except ValueError:
+            pass
+    return datetime.now().astimezone().date()
+
+
+def reflection_entry_id(kind: str, start: date, end: date) -> str:
+    return f"{kind}:{start.isoformat()}:{end.isoformat()}"
+
+
+def reflection_make_prompt(kind: str, start: date, end: date) -> dict[str, Any]:
+    labels = {
+        "daily": "Daily reflection",
+        "weekly": "Weekly reflection",
+        "monthly": "Monthly reflection",
+    }
+    if start == end:
+        period_label = start.strftime("%A, %B ") + str(start.day)
+    else:
+        period_label = (
+            start.strftime("%b ") + str(start.day) + " – "
+            + end.strftime("%b ") + str(end.day)
+        )
+    return {
+        "id": reflection_entry_id(kind, start, end),
+        "kind": kind,
+        "title": labels[kind],
+        "period_start": start.isoformat(),
+        "period_end": end.isoformat(),
+        "period_label": period_label,
+    }
+
+
+def reflection_startup() -> int:
+    state_dir()
+    store = reflection_store()
+    today = reflection_today()
+    today_text = today.isoformat()
+    last_seen_text = store.get("last_seen_date")
+    pending_ids = {str(item.get("id", "")) for item in store["pending"]}
+    entry_ids = {str(item.get("id", "")) for item in store["entries"]}
+    dismissed = set(store["dismissed"])
+
+    # The same desktop session can restart the shell more than once. Only
+    # calculate fresh reminders on the first startup for a local calendar day.
+    if last_seen_text != today_text:
+        settings = store["settings"]
+        candidates: list[dict[str, Any]] = []
+        if settings["enabled"]:
+            yesterday = today - timedelta(days=1)
+            # Daily reviews are offered only when the computer was used on the
+            # previous calendar day. Entire missed days are deliberately skipped.
+            if settings["daily"] and last_seen_text == yesterday.isoformat():
+                candidates.append(reflection_make_prompt("daily", yesterday, yesterday))
+
+            if settings["weekly"] and today.weekday() == settings["weekly_day"]:
+                week_start = today - timedelta(days=today.weekday())
+                candidates.append(reflection_make_prompt("weekly", week_start, today))
+
+            month_last_day = calendar.monthrange(today.year, today.month)[1]
+            month_day = settings["monthly_day"]
+            monthly_due = (
+                today.day == month_last_day if month_day == "last"
+                else today.day == int(month_day)
+            )
+            if settings["monthly"] and monthly_due:
+                month_start = today.replace(day=1)
+                candidates.append(reflection_make_prompt("monthly", month_start, today))
+
+        for candidate in candidates:
+            candidate_id = candidate["id"]
+            if candidate_id not in pending_ids and candidate_id not in entry_ids and candidate_id not in dismissed:
+                store["pending"].append(candidate)
+                pending_ids.add(candidate_id)
+
+        # Persist this even when reminders are disabled so enabling the feature
+        # later never creates a surprise backlog for days before activation.
+        store["last_seen_date"] = today_text
+        atomic_json(REFLECTION_FILE, store)
+
+    return emit({
+        "ok": True,
+        "today": today_text,
+        "settings": store["settings"],
+        "pending": store["pending"],
+    })
+
+
+def reflection_list() -> int:
+    state_dir()
+    store = reflection_store()
+    entries = sorted(
+        store["entries"],
+        key=lambda item: str(item.get("updated_at", item.get("created_at", ""))),
+        reverse=True,
+    )
+    return emit({
+        "ok": True,
+        "settings": store["settings"],
+        "entries": entries,
+        "pending": store["pending"],
+    })
+
+
+def reflection_save_settings(raw: str | None) -> int:
+    state_dir()
+    store = reflection_store()
+    if raw is None:
+        return emit({"ok": True, "settings": store["settings"]})
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return emit({"ok": False, "message": "Settings were not valid JSON."}, 2)
+    store["settings"] = reflection_clean_settings(value)
+    if not store["settings"]["enabled"]:
+        store["pending"] = []
+    atomic_json(REFLECTION_FILE, store)
+    return emit({"ok": True, "settings": store["settings"]})
+
+
+def reflection_save_entry(raw: str | None) -> int:
+    state_dir()
+    if raw is None:
+        return emit({"ok": False, "message": "No reflection was supplied."}, 2)
+    try:
+        payload = json.loads(raw)
+    except (TypeError, ValueError):
+        return emit({"ok": False, "message": "Reflection data was not valid JSON."}, 2)
+    if not isinstance(payload, dict):
+        return emit({"ok": False, "message": "Reflection data must be an object."}, 2)
+
+    kind = str(payload.get("kind", "daily")).lower()
+    if kind not in {"daily", "weekly", "monthly"}:
+        return emit({"ok": False, "message": "Choose a daily, weekly, or monthly reflection."}, 2)
+    try:
+        if payload.get("period_start") and payload.get("period_end"):
+            start = date.fromisoformat(str(payload["period_start"]))
+            end = date.fromisoformat(str(payload["period_end"]))
+        else:
+            selected = date.fromisoformat(str(payload.get("date", "")))
+            if kind == "daily":
+                start = end = selected
+            elif kind == "weekly":
+                start = selected - timedelta(days=selected.weekday())
+                end = start + timedelta(days=6)
+            else:
+                start = selected.replace(day=1)
+                end = selected.replace(day=calendar.monthrange(selected.year, selected.month)[1])
+    except (TypeError, ValueError):
+        return emit({"ok": False, "message": "Enter a valid date using YYYY-MM-DD."}, 2)
+    if end < start or (end - start).days > 370:
+        return emit({"ok": False, "message": "The reflection date range is invalid."}, 2)
+
+    fields = ("good", "bad", "lessons", "next", "notes")
+    cleaned = {
+        field: str(payload.get(field, "") or "").strip()[:4000]
+        for field in fields
+    }
+    if not any(cleaned.values()):
+        return emit({"ok": False, "message": "Add at least one thought before saving."}, 2)
+
+    store = reflection_store()
+    entry_id = reflection_entry_id(kind, start, end)
+    now = now_iso()
+    existing = next((item for item in store["entries"] if item.get("id") == entry_id), None)
+    entry = {
+        "id": entry_id,
+        "kind": kind,
+        "period_start": start.isoformat(),
+        "period_end": end.isoformat(),
+        "created_at": str(existing.get("created_at", now)) if existing else now,
+        "updated_at": now,
+        **cleaned,
+    }
+    store["entries"] = [item for item in store["entries"] if item.get("id") != entry_id]
+    store["entries"].append(entry)
+    store["entries"] = sorted(
+        store["entries"],
+        key=lambda item: str(item.get("updated_at", "")),
+        reverse=True,
+    )[:MAX_REFLECTION_ENTRIES]
+    store["pending"] = [item for item in store["pending"] if item.get("id") != entry_id]
+    store["dismissed"] = [item for item in store["dismissed"] if item != entry_id]
+    atomic_json(REFLECTION_FILE, store)
+    return emit({"ok": True, "message": "Reflection saved privately on this device.", "entry": entry})
+
+
+def reflection_skip_pending(identifier: str | None) -> int:
+    if not identifier:
+        return emit({"ok": False, "message": "Choose the review you want to skip."}, 2)
+    state_dir()
+    store = reflection_store()
+    before = len(store["pending"])
+    store["pending"] = [item for item in store["pending"] if item.get("id") != identifier]
+    if len(store["pending"]) == before:
+        return emit({"ok": False, "message": "That pending review was not found."}, 2)
+    if identifier not in store["dismissed"]:
+        store["dismissed"].append(identifier)
+    store["dismissed"] = store["dismissed"][-500:]
+    atomic_json(REFLECTION_FILE, store)
+    return emit({"ok": True, "message": "This review was skipped. You can still add it manually later."})
+
+
+def reflection_delete_entry(identifier: str | None) -> int:
+    if not identifier:
+        return emit({"ok": False, "message": "Choose a reflection to delete."}, 2)
+    state_dir()
+    store = reflection_store()
+    before = len(store["entries"])
+    store["entries"] = [item for item in store["entries"] if item.get("id") != identifier]
+    if len(store["entries"]) == before:
+        return emit({"ok": False, "message": "Reflection not found."}, 2)
+    atomic_json(REFLECTION_FILE, store)
+    return emit({"ok": True, "message": "Reflection deleted."})
+
+
+def reflection_command(args: list[str]) -> int:
+    action = args[0] if args else "list"
+    if action == "startup":
+        return reflection_startup()
+    if action == "list":
+        return reflection_list()
+    if action == "settings":
+        return reflection_save_settings(args[1] if len(args) > 1 else None)
+    if action == "save":
+        return reflection_save_entry(args[1] if len(args) > 1 else None)
+    if action == "skip":
+        return reflection_skip_pending(args[1] if len(args) > 1 else None)
+    if action == "delete":
+        return reflection_delete_entry(args[1] if len(args) > 1 else None)
+    return emit({
+        "ok": False,
+        "message": "Usage: reflection {startup|list|settings [json]|save <json>|skip <id>|delete <id>}",
+    }, 2)
+
+
 def main() -> int:
     args = sys.argv[1:]
     if not args or args[0] in {"-h", "--help", "help"}:
@@ -880,7 +1205,8 @@ def main() -> int:
             "Usage:\n"
             "  a16een-quick-tools updates [--force]\n"
             "  a16een-quick-tools app-locker {apps|list|protect|launch|unprotect} ...\n"
-            "  a16een-quick-tools snapshot {list|auto|save <name>|restore <id>|delete <id>}"
+            "  a16een-quick-tools snapshot {list|auto|save <name>|restore <id>|delete <id>}\n"
+            "  a16een-quick-tools reflection {startup|list|settings|save|skip|delete}"
         )
         return 0
     if args[0] == "updates":
@@ -889,6 +1215,8 @@ def main() -> int:
         return app_locker_command(args[1:])
     if args[0] == "snapshot":
         return snapshot_command(args[1:])
+    if args[0] == "reflection":
+        return reflection_command(args[1:])
     return emit({"ok": False, "message": "Unknown Quick Tools action. Use --help."}, 2)
 
 
