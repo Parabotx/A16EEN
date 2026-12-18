@@ -34,24 +34,24 @@ esac
 STUB
 chmod +x "$TEMP_DIR/bin/brightnessctl"
 
-audio_status="$("$SCRIPT" audio status)"
+audio_status="$(bash "$SCRIPT" audio status)"
 [[ "$audio_status" == "55 0" ]] || {
     echo "Expected audio status '55 0', got: $audio_status" >&2
     exit 1
 }
 
-brightness_status="$("$SCRIPT" brightness status)"
+brightness_status="$(bash "$SCRIPT" brightness status)"
 [[ "$brightness_status" == "42" ]] || {
     echo "Expected brightness status '42', got: $brightness_status" >&2
     exit 1
 }
 
-"$SCRIPT" audio set 75
-"$SCRIPT" brightness set 30
+bash "$SCRIPT" audio set 75
+bash "$SCRIPT" brightness set 30
 grep -qx 'set-volume @DEFAULT_AUDIO_SINK@ 75%' "$CONTROL_MARKER"
 grep -qx 'set 30%' "$CONTROL_MARKER"
 
-snapshot="$("$SCRIPT" snapshot)"
+snapshot="$(bash "$SCRIPT" snapshot)"
 grep -qx 'audio=55' <<< "$snapshot"
 grep -qx 'audio_muted=0' <<< "$snapshot"
 grep -qx 'brightness=42' <<< "$snapshot"
