@@ -1687,7 +1687,7 @@ ShellRoot {
 
     function activateHubTool(toolId) {
         const id = String(toolId || "")
-        if (["updates", "app-locker", "sessions"].includes(id)) {
+        if (["system-controls", "updates", "app-locker", "sessions"].includes(id)) {
             root.openQuickToolWindow(id, "")
             return
         }

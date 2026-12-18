@@ -53,13 +53,13 @@ cmd_audio_status() {
     command -v wpctl >/dev/null 2>&1 || { printf 'unavailable 0\n'; return; }
     local output value muted
     output=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null || true)
-    value=$(printf '%s\n' "$output" | awk '{for (i=1;i<=NF;i++) if ($i ~ /^[0-9]+\\.[0-9]+$/) {print $i; exit}}')
+    value=$(printf '%s\n' "$output" | awk '{for (i=1;i<=NF;i++) if ($i ~ /^[0-9]+\.[0-9]+$/) {print $i; exit}}')
     muted=0
     printf '%s\n' "$output" | grep -q '\[MUTED\]' && muted=1
     if [ -z "$value" ]; then
         printf 'unavailable 0\n'
     else
-        awk -v v="$value" -v m="$muted" 'BEGIN {printf "%d %d\\n", v*100+0.5, m}'
+        awk -v v="$value" -v m="$muted" 'BEGIN {printf "%d %d\n", v*100+0.5, m}'
     fi
 }
 
@@ -74,7 +74,7 @@ cmd_brightness_status() {
     maximum=$(brightnessctl max 2>/dev/null || true)
 
     if [[ "$current" =~ ^[0-9]+$ ]] && [[ "$maximum" =~ ^[0-9]+$ ]] && [ "$maximum" -gt 0 ]; then
-        awk -v c="$current" -v m="$maximum" 'BEGIN {printf "%d\\n", (c/m)*100+0.5}'
+        awk -v c="$current" -v m="$maximum" 'BEGIN {printf "%d\n", (c/m)*100+0.5}'
     else
         printf 'unavailable\n'
     fi
@@ -101,8 +101,10 @@ cmd_battery_status() {
 cmd_night_light_status() {
     if active_nightlight_pid >/dev/null 2>&1; then
         printf 'on\n'
-    else
+    elif command -v wlsunset >/dev/null 2>&1; then
         printf 'off\n'
+    else
+        printf 'unavailable\n'
     fi
 }
 
@@ -473,7 +475,7 @@ bluetooth_scan_stop() {
 audio_detail() {
     local output percent muted sink
     output=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null || true)
-    percent=$(printf '%s\n' "$output" | awk '{for (i=1;i<=NF;i++) if ($i ~ /^[0-9]+\\.[0-9]+$/) {printf "%d", $i*100+0.5; exit}}')
+    percent=$(printf '%s\n' "$output" | awk '{for (i=1;i<=NF;i++) if ($i ~ /^[0-9]+\.[0-9]+$/) {printf "%d", $i*100+0.5; exit}}')
     muted=0
     printf '%s\n' "$output" | grep -q '\[MUTED\]' && muted=1
 

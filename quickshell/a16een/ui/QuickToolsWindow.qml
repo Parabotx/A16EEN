@@ -26,7 +26,7 @@ PanelWindow {
     readonly property real screenWidth: root.modelData ? root.modelData.width : 1280
     readonly property real screenHeight: root.modelData ? root.modelData.height : 800
     readonly property int popupWidth: 340
-    readonly property int popupHeight: root.page === "app-locker" ? 382 : 372
+    readonly property int popupHeight: root.page === "system-controls" ? 448 : (root.page === "app-locker" ? 382 : 372)
     readonly property real popupX: root.horizontalNavbar
         ? root.screenWidth - root.popupWidth - 102
         : (root.navbarPosition === "left"
@@ -156,7 +156,8 @@ PanelWindow {
                         width: parent.width - 72
                         anchors.verticalCenter: parent.verticalCenter
                         text: root.page === "updates" ? "UPDATES"
-                            : (root.page === "app-locker" ? "APP LOCKER" : "SESSION SNAPSHOTS")
+                            : (root.page === "app-locker" ? "APP LOCKER"
+                            : (root.page === "system-controls" ? "SYSTEM CONTROLS" : "SESSION SNAPSHOTS"))
                         color: palette.textColor
                         font.pixelSize: 10
                         font.weight: Font.DemiBold

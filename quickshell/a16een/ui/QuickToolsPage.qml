@@ -171,6 +171,11 @@ Item {
     }
 
     onRequestedAppIdChanged: Qt.callLater(() => root.consumeRequestedApp())
+    onPaletteChanged: {
+        if (systemControlsLoader.item)
+            systemControlsLoader.item.palette = root.palette
+    }
+
 
     onPageChanged: {
         if (root.page === "updates") {
@@ -285,6 +290,7 @@ Item {
 
     Flickable {
         id: pageFlick
+        visible: root.page !== "system-controls"
         anchors.fill: parent
         clip: true
         boundsBehavior: Flickable.StopAtBounds
@@ -1194,6 +1200,24 @@ Item {
                 font.pixelSize: 7
                 wrapMode: Text.Wrap
             }
+        }
+    }
+
+    Loader {
+        id: systemControlsLoader
+        anchors.fill: parent
+        active: root.page === "system-controls"
+        visible: active
+        source: active ? Qt.resolvedUrl("SystemControlsPage.qml") : ""
+        onLoaded: {
+            if (item) {
+                item.palette = root.palette
+                item.active = true
+            }
+        }
+        onActiveChanged: {
+            if (item)
+                item.active = active
         }
     }
 }
