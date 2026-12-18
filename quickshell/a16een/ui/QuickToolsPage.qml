@@ -1219,5 +1219,44 @@ Item {
             if (item)
                 item.active = active
         }
+        onStatusChanged: {
+            if (status === Loader.Error)
+                console.error("A16EEN System Controls could not load:", source)
+        }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        visible: root.page === "system-controls" && systemControlsLoader.status === Loader.Error
+        radius: 12
+        color: root.subtleColor
+        border.width: 1
+        border.color: root.borderColor
+
+        Column {
+            anchors.centerIn: parent
+            width: parent.width - 32
+            spacing: 7
+
+            Text {
+                width: parent.width
+                text: "SYSTEM CONTROLS COULD NOT LOAD"
+                color: root.textColor
+                font.pixelSize: 9
+                font.weight: Font.DemiBold
+                font.letterSpacing: 0.4
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+            }
+
+            Text {
+                width: parent.width
+                text: "The component reported a QML loading error. Check the Quickshell log for details, then run a16 -u to install the latest fix."
+                color: root.mutedColor
+                font.pixelSize: 8
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+            }
+        }
     }
 }
