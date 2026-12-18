@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import "../theme" as AdaptiveTheme
 import qs.ui
 
 Item {
@@ -32,7 +33,9 @@ Item {
     readonly property color surfaceColor: root.palette && root.palette.fieldColor ? root.palette.fieldColor : "#F7F7F7"
     readonly property color subtleColor: root.palette && root.palette.subtleSurfaceColor ? root.palette.subtleSurfaceColor : "#F0F0F0"
     readonly property color hoverColor: root.palette && root.palette.hoverSurfaceColor ? root.palette.hoverSurfaceColor : "#EAEAEA"
-    readonly property color accentColor: "#C69A50"
+    readonly property color accentColor: AdaptiveTheme.WallpaperTheme.enabled
+        && AdaptiveTheme.WallpaperTheme.paletteReady
+        ? AdaptiveTheme.WallpaperTheme.primary : "#C69A50"
 
     function normalizeState(value) {
         const state = String(value || "").trim().toLowerCase()
@@ -247,6 +250,7 @@ Item {
                 spacing: 6
 
                 Text {
+                    width: parent.width - 64
                     anchors.verticalCenter: parent.verticalCenter
                     text: "LIVE SYSTEM"
                     color: root.textColor
@@ -254,8 +258,6 @@ Item {
                     font.weight: Font.DemiBold
                     font.letterSpacing: 0.8
                 }
-
-                Item { width: 1; height: 1 }
 
                 Rectangle {
                     width: 58
@@ -331,6 +333,7 @@ Item {
                         }
 
                         Column {
+                            width: parent.width - 23 - 47 - 31 - parent.spacing * 3
                             anchors.verticalCenter: parent.verticalCenter
                             spacing: 1
                             Text {
@@ -348,8 +351,6 @@ Item {
                                 font.pixelSize: 7
                             }
                         }
-
-                        Item { width: 1; height: 1 }
 
                         Rectangle {
                             visible: sliderCard.controlKey === "audio" && root.audioAvailable
@@ -421,8 +422,10 @@ Item {
                         }
 
                         MouseArea {
-                            anchors.fill: parent
-                            anchors.margins: -8
+                            x: 0
+                            y: -8
+                            width: parent.width
+                            height: 21
                             cursorShape: sliderCard.available ? Qt.PointingHandCursor : Qt.ArrowCursor
                             enabled: sliderCard.available && !root.actionBusy
                             onPressed: {
@@ -434,7 +437,7 @@ Item {
                                     root.updateSlider(sliderCard.controlKey, mouse.x, width)
                             }
                             onReleased: root.finishSlider(sliderCard.controlKey)
-                            onCanceled: root.finishSlider(sliderCard.controlKey)
+                            onCanceled: root.draggingSlider = ""
                         }
                     }
                 }
@@ -497,9 +500,8 @@ Item {
                             width: parent.width - 20
                             text: toggleCard.state === "unavailable"
                                 ? "Unavailable"
-                                : (toggleCard.enabledState ? "ON" : "OFF")
-                                + (toggleCard.controlKey === "wifi" && toggleCard.enabledState
-                                    ? "  ·  " + root.wifiName : "")
+                                : (toggleCard.enabledState ? "ON  ·  " : "OFF  ·  ")
+                                    + root.controlDescription(toggleCard.controlKey)
                             color: toggleCard.enabledState ? root.secondaryColor : root.mutedColor
                             font.pixelSize: 7
                             font.weight: Font.Medium

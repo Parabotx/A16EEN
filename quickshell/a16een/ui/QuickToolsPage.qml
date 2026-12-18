@@ -171,6 +171,11 @@ Item {
     }
 
     onRequestedAppIdChanged: Qt.callLater(() => root.consumeRequestedApp())
+    onPaletteChanged: {
+        if (systemControlsLoader.item)
+            systemControlsLoader.item.palette = root.palette
+    }
+
 
     onPageChanged: {
         if (root.page === "updates") {
@@ -1213,13 +1218,6 @@ Item {
         onActiveChanged: {
             if (item)
                 item.active = active
-        }
-        Connections {
-            target: root
-            function onPaletteChanged() {
-                if (systemControlsLoader.item)
-                    systemControlsLoader.item.palette = root.palette
-            }
         }
     }
 }
