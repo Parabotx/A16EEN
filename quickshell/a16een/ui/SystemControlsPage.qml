@@ -387,7 +387,6 @@ Item {
                             color: root.textColor
                             font.pixelSize: 10
                             font.weight: Font.DemiBold
-                            font.tabularNumbers: true
                         }
                     }
 
@@ -456,8 +455,8 @@ Item {
                         id: toggleCard
                         required property string modelData
                         readonly property string controlKey: modelData
-                        readonly property string state: root.controlState(controlKey)
-                        readonly property bool enabledState: state === "on"
+                        readonly property string controlStatus: root.controlState(controlKey)
+                        readonly property bool enabledState: controlStatus === "on"
 
                         width: (parent.width - 7) / 2
                         height: 56
@@ -465,7 +464,7 @@ Item {
                         color: toggleMouse.containsMouse ? root.hoverColor : root.subtleColor
                         border.width: 1
                         border.color: enabledState ? root.accentColor : root.borderColor
-                        opacity: state === "unavailable" ? 0.55 : 1
+                        opacity: controlStatus === "unavailable" ? 0.55 : 1
 
                         Row {
                             x: 10
@@ -498,7 +497,7 @@ Item {
                             x: 10
                             y: 31
                             width: parent.width - 20
-                            text: toggleCard.state === "unavailable"
+                            text: toggleCard.controlStatus === "unavailable"
                                 ? "Unavailable"
                                 : (toggleCard.enabledState ? "ON  ·  " : "OFF  ·  ")
                                     + root.controlDescription(toggleCard.controlKey)
@@ -512,9 +511,9 @@ Item {
                             id: toggleMouse
                             anchors.fill: parent
                             hoverEnabled: true
-                            cursorShape: toggleCard.state === "unavailable" || root.actionBusy
+                            cursorShape: toggleCard.controlStatus === "unavailable" || root.actionBusy
                                 ? Qt.ArrowCursor : Qt.PointingHandCursor
-                            enabled: toggleCard.state !== "unavailable" && !root.actionBusy
+                            enabled: toggleCard.controlStatus !== "unavailable" && !root.actionBusy
                             onClicked: root.toggleControl(toggleCard.controlKey)
                         }
                     }
