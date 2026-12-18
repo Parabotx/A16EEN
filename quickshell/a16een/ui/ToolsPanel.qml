@@ -134,6 +134,7 @@ PanelWindow {
         { id: "stash", label: "Nest", detail: "Keep windows out of the way", icon: "lucide-archive.svg" },
         { id: "screen-time", label: "Screen Time", detail: "Daily active time by app", icon: "lucide-activity.svg" },
         { id: "data-meter", label: "Data Meter", detail: "Daily internet usage and speed", icon: "lucide-activity.svg" },
+        { id: "system-controls", label: "System Controls", detail: "Brightness, volume & connectivity", icon: "lucide-sliders-horizontal.svg" },
         { id: "updates", label: "Updates", detail: "A16EEN + system updates", icon: "download.svg" },
         { id: "app-locker", label: "App Locker", detail: "Password-gated app launches", icon: "lock.svg" },
         { id: "sessions", label: "Session Snapshots", detail: "Restore your open apps", icon: "layers.svg" },

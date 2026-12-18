@@ -84,9 +84,13 @@ The navbar utilities panel includes a searchable clipboard history for copied te
 
 History stays on the local machine at `~/.local/state/a16een/clipboard-history.json`. The file is stored with user-only permissions. Clipboard history is text-only; copied text may include sensitive information, so it remains available for up to 24 hours unless you remove it earlier.
 
-## Quick Tools: Updates, App Locker, and Session Snapshots
+## Quick Tools: System Controls, Updates, App Locker, and Session Snapshots
 
-The navbar's **Quick Tools** grid lists these three tools alongside the existing shortcuts. Selecting one opens its own full-screen workspace with the feature controls; the other Quick Tools entries are hidden while that workspace is active. Use **Quick Tools**, the close control, or `Esc` to return to the tools list. The Updates screen keeps a visible **Check now** action for an immediate refresh, independent of the once-per-day automatic check.
+The navbar's **Quick Tools** grid lists these four tools alongside the existing shortcuts. Selecting one opens its own full-screen workspace with the feature controls; the other Quick Tools entries are hidden while that workspace is active. Use **Quick Tools**, the close control, or `Esc` to return to the tools list. The Updates screen keeps a visible **Check now** action for an immediate refresh, independent of the once-per-day automatic check.
+
+### System Controls
+
+System Controls provides a compact live panel for common desktop adjustments. Drag the **Volume** and **Brightness** sliders to the desired level, mute or unmute the default audio output, and toggle Wi-Fi, Bluetooth, Night Light, and Do Not Disturb. The panel reads its initial state from `a16een-control snapshot` and applies changes through the existing fixed `a16een-control` actions. Controls that are unavailable on the current hardware or desktop session are shown as unavailable; failed actions are reported and the panel refreshes from the system rather than showing a false success state. This tool is included in normal A16EEN updates.
 
 ### Updates
 
