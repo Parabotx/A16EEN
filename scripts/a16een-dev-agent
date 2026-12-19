@@ -695,6 +695,10 @@ def run_checks(root: Path, suite: str = "quick") -> dict[str, Any]:
         "check": "A16EEN AI regression tests",
         **run_command([sys.executable, str(root / "tests" / "test_ai_assistant.py")], None, 70),
     })
+    reports.append({
+        "check": "A16EEN developer-agent regression tests",
+        **run_command([sys.executable, str(root / "tests" / "test_dev_agent.py")], None, 70),
+    })
     if suite == "full":
         reports.append({
             "check": "A16EEN Quick Tools tests",

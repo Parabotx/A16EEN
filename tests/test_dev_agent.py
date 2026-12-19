@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory() as temporary:
     assert inspected["ok"] and inspected["result"]["name"] == "A16EEN"
     listed = invoke(env, "dev_list_files", {"directory": "quickshell/a16een/ui", "max_depth": 2})
     assert listed["ok"] and any(path.endswith("Example.qml") for path in listed["result"])
-    assert "Example.qml" in inspected["result"]["sample_paths"]
+    assert any(path.endswith("Example.qml") for path in inspected["result"]["sample_paths"])
 
     read = invoke(env, "dev_read_file", {"path": "quickshell/a16een/ui/Example.qml"})
     assert read["ok"] and "width: 10" in read["result"]["content"]
