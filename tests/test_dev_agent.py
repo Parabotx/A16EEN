@@ -55,6 +55,10 @@ with tempfile.TemporaryDirectory() as temporary:
     found = invoke(env, "dev_search_code", {"query": "width: 10"})
     assert found["ok"] and found["result"][0]["path"].endswith("Example.qml")
 
+    runtime_file = Path(env["XDG_CONFIG_HOME"]) / "a16een/quickshell/a16een/ui/Example.qml"
+    runtime_file.parent.mkdir(parents=True)
+    runtime_file.write_text("import QtQuick\nItem { width: 5 }\n")
+
     prepared = invoke(env, "dev_prepare_changes", {"changes": [
         {"path": "quickshell/a16een/ui/Example.qml", "operation": "write", "content": "import QtQuick\nItem { width: 20 }\n"},
         {"path": "quickshell/a16een/ui/NewFeature.qml", "operation": "write", "content": "import QtQuick\nItem { objectName: \"NewFeature\" }\n"},
@@ -71,7 +75,6 @@ with tempfile.TemporaryDirectory() as temporary:
     applied = invoke(env, "dev_apply_task", {"task_id": task_id}, approved=True)
     assert applied["ok"] and applied["requires_restart"]
     assert "width: 20" in source_file.read_text()
-    runtime_file = Path(env["XDG_CONFIG_HOME"]) / "a16een/quickshell/a16een/ui/Example.qml"
     assert runtime_file.is_file() and "width: 20" in runtime_file.read_text()
     new_file = source / "quickshell/a16een/ui/NewFeature.qml"
     assert new_file.is_file()
@@ -85,7 +88,7 @@ with tempfile.TemporaryDirectory() as temporary:
     assert rolled["ok"] and rolled["status"] == "rolled_back"
     assert "width: 10" in source_file.read_text()
     assert not new_file.exists()
-    assert "width: 10" in runtime_file.read_text()
+    assert "width: 5" in runtime_file.read_text()
 
     traversal = invoke(env, "dev_read_file", {"path": "../outside.txt"}, expected=1)
     assert traversal["ok"] is False
