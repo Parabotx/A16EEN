@@ -68,7 +68,8 @@ Maintenance
   icons theme current         Show the active icon theme
   icons theme set <theme>     Install if needed and apply an icon theme
   icons theme cleanup         Remove optional A16EEN-installed icon themes
-  update                      Check for and apply A16EEN updates
+  update                      Fetch and apply the latest A16EEN GitHub update
+  update-local (-ul)          Deploy the current local source without fetching/resetting
   rollback                    Restore the latest known-good A16EEN revision
   doctor                      Run A16EEN diagnostics
   ai status                   Show Gemini AI connection status
@@ -80,7 +81,8 @@ Other
   help                        Show this help
 
 Shortcuts
-  -u, --update                Update A16
+  -u, --update                Update A16 from GitHub
+  -ul, --update-local         Deploy local source changes without fetching
   -h, --help                  Show help
   -r, --restart               Restart the shell
   -s, --status                Show installed/source status
@@ -261,6 +263,7 @@ shift || true
 case "$command" in
     -h|--help) command="help" ;;
     -u|--update) command="update" ;;
+    -ul|--update-local) command="update-local" ;;
     -r|--restart|--reload) command="restart-shell" ;;
     -s|--status) command="status" ;;
     -d|--doctor|--diagnose) command="doctor" ;;
@@ -268,6 +271,11 @@ case "$command" in
     -v|--version) command="version" ;;
     -l|--launcher) command="launcher" ;;
 esac
+
+if [[ "$command" == "update" && "${1:-}" == "local" ]]; then
+    command="update-local"
+    shift
+fi
 
 case "$command" in
     shell)
@@ -618,6 +626,13 @@ case "$command" in
         fi
         [[ -x "$SOURCE_DIR/scripts/a16een-icon-theme" ]] || die "A16EEN icon theme manager is not installed."
         exec "$SOURCE_DIR/scripts/a16een-icon-theme" "$@"
+        ;;
+
+    update-local)
+        require_no_args "$@"
+        [[ -d "$SOURCE_DIR" && -f "$SOURCE_DIR/scripts/install.sh" ]] || die "A16EEN local source checkout was not found. Run a16 -u once to install or repair it."
+        printf '%s\n' "Deploying the current local A16EEN source. No GitHub fetch, branch switch, or reset will run."
+        exec bash "$SOURCE_DIR/scripts/install.sh" --non-interactive --deploy-only
         ;;
 
     update)
