@@ -36,7 +36,8 @@ Item {
     readonly property var assistantModes: [
         { id: "normal", label: "Normal", icon: "sparkles.svg" },
         { id: "explain", label: "Explain", icon: "book-open.svg" },
-        { id: "diagnose", label: "Diagnose", icon: "bug.svg" }
+        { id: "diagnose", label: "Diagnose", icon: "bug.svg" },
+        { id: "build", label: "Build", icon: "code.svg" }
     ]
     property string statusLine: "Ready when you are"
     property int progressIndex: 0
@@ -239,7 +240,7 @@ Item {
         messageModel.clear()
         messageModel.append({
             speaker: "assistant",
-            body: "I'm A16EEN's desktop assistant. I can change wallpapers, open apps, adjust settings, diagnose your system, and perform approved power actions."
+            body: "I'm A16EEN's desktop assistant. I can manage your desktop, diagnose issues, and—when you select Build mode—inspect and develop your local A16EEN source with reviewed changes and rollback."
         })
         root.pageMode = root.hasApiKey ? "chat" : "settings"
         root.loadingSavedHistory = false
@@ -318,7 +319,8 @@ Item {
         const status = {
             normal: "Ready when you are",
             explain: "Explain mode · focus on how and why",
-            diagnose: "Diagnose mode · gather evidence first"
+            diagnose: "Diagnose mode · gather evidence first",
+            build: "Build mode · inspect, implement, validate and review"
         }
         root.statusLine = status[normalized]
     }
@@ -382,7 +384,9 @@ Item {
             "logout_session",
             "suspend_system",
             "reboot_system",
-            "power_off_system"
+            "power_off_system",
+            "dev_apply_task",
+            "dev_rollback_task"
         ].includes(String(name || ""))
     }
 
@@ -393,7 +397,9 @@ Item {
             logout_session: "Log out of A16EEN",
             suspend_system: "Put the computer to sleep",
             reboot_system: "Restart the computer",
-            power_off_system: "Shut down the computer"
+            power_off_system: "Shut down the computer",
+            dev_apply_task: "Apply prepared A16EEN code changes",
+            dev_rollback_task: "Roll back the latest AI code changes"
         }
         return titles[name] || "Run system action"
     }
@@ -405,7 +411,9 @@ Item {
             logout_session: "This will end your A16EEN desktop session. Open applications may close, and unsaved work could be lost.",
             suspend_system: "This will put the computer to sleep. Your session should resume when you wake it, but unsaved work is safer if saved first.",
             reboot_system: "This will restart the entire computer and close running applications. Save your work before continuing.",
-            power_off_system: "This will power off the entire computer and close running applications. Save your work before continuing."
+            power_off_system: "This will power off the entire computer and close running applications. Save your work before continuing.",
+            dev_apply_task: "This will write the validated changes to your local A16EEN source and mapped live desktop files. Existing files are backed up first, and concurrent edits block the operation.",
+            dev_rollback_task: "This restores the latest AI-applied task from its backups. Changes made after that task are protected; a conflict cancels rollback."
         }
         return explanations[name] || "This action changes your desktop session."
     }
@@ -416,6 +424,8 @@ Item {
         if (name === "reboot_system") return "Restart"
         if (name === "suspend_system") return "Sleep"
         if (name === "logout_session") return "Log out"
+        if (name === "dev_apply_task") return "Apply changes"
+        if (name === "dev_rollback_task") return "Roll back"
         return "Close window"
     }
 
@@ -1110,7 +1120,7 @@ Item {
                     delegate: Rectangle {
                         id: modeChip
                         required property var modelData
-                        width: Math.floor((modeSelector.width - 12) / 3)
+                        width: Math.floor((modeSelector.width - (root.assistantModes.length - 1) * modeSelector.spacing) / root.assistantModes.length)
                         height: 29
                         radius: 9
                         color: root.assistantMode === modelData.id ? root.subtleColor : "transparent"
@@ -1453,7 +1463,7 @@ Item {
                         anchors.leftMargin: 10
                         anchors.verticalCenter: parent.verticalCenter
                         visible: root.inputText.length === 0 && !composerInput.activeFocus
-                        text: "Ask your desktop…"
+                        text: root.assistantMode === "build" ? "Describe the A16EEN change you want…" : "Ask your desktop…"
                         color: root.mutedTextColor
                         font.pixelSize: 9
                     }
