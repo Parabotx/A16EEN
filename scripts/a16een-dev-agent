@@ -44,7 +44,7 @@ DENIED_NAMES = {
     "id_rsa", "id_ed25519", "known_hosts", "authorized_keys", "credentials",
     "secrets.json", "token", "tokens.json",
 }
-CONFIRMATION_ACTIONS = {"dev_apply_task", "dev_rollback_task"}
+CONFIRMATION_ACTIONS = {"dev_apply_task", "dev_rollback_task", "dev_open_local_deploy"}
 
 
 def emit(value: dict[str, Any], code: int = 0) -> None:
@@ -670,6 +670,36 @@ def rollback_latest(root: Path, approved: bool) -> dict[str, Any]:
             "message": "The latest AI change was restored from its backups. Restart Quickshell if restored UI files were active."}
 
 
+def open_local_deploy_terminal(root: Path) -> dict[str, Any]:
+    """Open a visible terminal for the fixed local-only deployment workflow."""
+    foot = shutil.which("foot")
+    if not foot:
+        raise RuntimeError("The foot terminal is unavailable. Run a16 -ul manually from a terminal.")
+    installer = safe_source_path(root, "scripts/install.sh", allow_missing=False)
+    command = [
+        foot, "--title", "A16EEN local deployment", "--hold", "--",
+        "bash", str(installer), "--non-interactive", "--deploy-only",
+    ]
+    try:
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+    except OSError as error:
+        raise RuntimeError("Could not open the local A16EEN deployment terminal: " + str(error))
+    time.sleep(0.25)
+    if process.poll() is not None:
+        raise RuntimeError("The deployment terminal closed before it could start. Run a16 -ul manually.")
+    return {
+        "ok": True,
+        "result": "Opened a dedicated terminal running the local A16EEN installer in deploy-only mode. Complete any sudo prompt there and read its final result. This action did not fetch from GitHub or reset the source checkout; the AI has not assumed deployment succeeded.",
+    }
+
+
 def task_status(task_id: Any = None) -> dict[str, Any]:
     ensure_private_dirs()
     if task_id:
@@ -769,6 +799,10 @@ def execute(name: str, args: dict[str, Any], approved: bool) -> dict[str, Any]:
         if set(args) - {"suite"}:
             raise ValueError("Unexpected check-suite argument.")
         return run_checks(root, str(args.get("suite") or "quick"))
+    if name == "dev_open_local_deploy":
+        if args:
+            raise ValueError("dev_open_local_deploy takes no arguments.")
+        return open_local_deploy_terminal(root)
     raise ValueError("Unknown developer-agent action.")
 
 
