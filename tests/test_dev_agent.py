@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory() as temporary:
 
     prepared = invoke(env, "dev_prepare_changes", {"changes": [
         {"path": "quickshell/a16een/ui/Example.qml", "operation": "write", "content": "import QtQuick\nItem { width: 20 }\n"},
-        {"path": "quickshell/a16een/ui/NewFeature.qml", "operation": "write", "content": "import QtQuick\nItem { objectName: \\"NewFeature\\" }\n"},
+        {"path": "quickshell/a16een/ui/NewFeature.qml", "operation": "write", "content": "import QtQuick\nItem { objectName: \"NewFeature\" }\n"},
     ]})
     assert prepared["ok"] and prepared["status"] == "prepared"
     task_id = prepared["task_id"]
@@ -97,7 +97,7 @@ with tempfile.TemporaryDirectory() as temporary:
 
     # Detect source drift after staging; don't overwrite intervening user edits.
     second = invoke(env, "dev_prepare_changes", {"changes": [
-        {"path": "quickshell/a16een/ui/Example.qml", "operation": "write", "content": "Item { width: 30 }\n"}
+        {"path": "quickshell/a16een/ui/Example.qml", "operation": "write", "content": "import QtQuick\nItem { width: 30 }\n"}
     ]})
     assert invoke(env, "dev_validate_task", {"task_id": second["task_id"]})["ok"]
     source_file.write_text("Item { width: 99 }\n")

@@ -531,5 +531,11 @@ Power actions such as closing the focused window, logging out, suspending, resta
 
 The assistant requires an internet connection and a working Gemini API key. It uses the Gemini 3.8 Flash API by default. You can check the key state with `a16 ai status` or remove the saved key with `a16 ai key remove`. The desktop's normal controls and terminal commands continue to work without AI.
 
+### Build mode: local A16EEN developer agent
+
+Select **Build** in the assistant's mode selector when you want AI to change A16EEN itself. The agent inspects the installed source checkout, searches and reads connected components, prepares complete multi-file changes, validates supported syntax, and shows an approval card before writing anything. Approved changes are backed up and mapped into live Quickshell, Niri, and lock-screen configuration where applicable. The agent can run A16EEN's fixed quick/full test suites and roll back its latest applied change.
+
+Build mode is scoped to the A16EEN source checkout. It does not read personal files, API keys, clipboard contents, or arbitrary directories, and it has no generic shell, sudo, or package-install capability. Changes to installer scripts and system binaries are prepared in the source tree and still require the normal A16EEN install/update workflow. See [docs/AI_DEVELOPER_AGENT.md](docs/AI_DEVELOPER_AGENT.md) for the full workflow and safety model.
+
 
 The navbar has dedicated icon-only **Gaming** and **A16EEN AI** containers above the workspace rail on vertical layouts. Gaming sits directly above AI and has its own visibility, background, and icon-color settings under `/navbar` → **Appearance** → **Gaming**. The Gaming tile is currently a visual entry point; its click behavior will be connected when the gaming destination is defined. Open `/navbar` → **Appearance** → **A16EEN AI** to show/hide the AI tile and adjust its background and icon color. The AI tile opens the same Gemini assistant in Quick Tools.
