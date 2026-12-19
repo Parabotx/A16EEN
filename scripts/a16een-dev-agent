@@ -144,8 +144,9 @@ def safe_source_path(root: Path, relative: str, allow_missing: bool = True, allo
 def safe_runtime_path(base: Path, relative: str) -> Path:
     if base.is_symlink():
         raise ValueError("The A16EEN runtime directory is a symbolic link; refusing to deploy through it.")
-    base.mkdir(parents=True, exist_ok=True)
-    base_resolved = base.resolve(strict=True)
+    if base.exists() and not base.is_dir():
+        raise ValueError("The A16EEN runtime destination root is not a directory.")
+    base_resolved = base.resolve(strict=False)
     candidate = base_resolved.joinpath(*PurePosixPath(relative).parts)
     current = base_resolved
     for part in PurePosixPath(relative).parts:
@@ -461,17 +462,23 @@ def validate_task(root: Path, task: dict[str, Any]) -> dict[str, Any]:
                 except json.JSONDecodeError as error:
                     reports.append({"path": relative, "check": "JSON syntax", "status": "failed", "output": str(error)})
             elif suffix == ".qml":
-                lint = shutil.which("qmllint")
-                if lint:
+                parser = shutil.which("qmlformat")
+                if parser:
                     temp_file = temp_root / (str(len(reports)) + "-" + Path(relative).name)
                     temp_file.write_text(content, encoding="utf-8")
-                    reports.append({"path": relative, "check": "QML lint", **run_command([lint, str(temp_file)], None, 25)})
+                    reports.append({"path": relative, "check": "QML syntax", **run_command([parser, str(temp_file)], None, 25)})
                 else:
-                    reports.append({"path": relative, "check": "QML lint", "status": "skipped", "output": "qmllint is not installed; QML was reviewed by the agent but could not be parser-checked."})
+                    reports.append({"path": relative, "check": "QML syntax", "status": "skipped", "output": "qmlformat is not installed; QML could not be parser-checked locally."})
             elif suffix == ".kdl" and relative == "niri/config.kdl":
                 niri = shutil.which("niri")
                 if niri:
-                    temp_file = temp_root / "niri-config.kdl"
+                    staged_niri = temp_root / "niri"
+                    source_niri = root / "niri"
+                    if source_niri.is_dir():
+                        shutil.copytree(source_niri, staged_niri, symlinks=False)
+                    else:
+                        staged_niri.mkdir(parents=True, exist_ok=True)
+                    temp_file = staged_niri / "config.kdl"
                     temp_file.write_text(content, encoding="utf-8")
                     reports.append({"path": relative, "check": "Niri config validation", **run_command([niri, "validate", "--config", str(temp_file)], None, 20)})
                 else:
@@ -497,8 +504,8 @@ def copy_backup(path: Path, destination: Path) -> bool:
 
 def restore_file(path: Path, backup: Path | None, existed: bool) -> None:
     if existed:
-        if backup is None or not backup.is_file():
-            raise RuntimeError("A required recovery backup is missing: " + str(path))
+        if backup is None or backup.is_symlink() or not backup.is_file():
+            raise RuntimeError("A required recovery backup is missing or unsafe: " + str(path))
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_name("." + path.name + ".restore-" + uuid.uuid4().hex[:8])
         shutil.copy2(backup, temporary)

@@ -87,6 +87,9 @@ jobs:
           python3 tests/test_music_elements.py
           python3 tests/test_widget_settings.py
           python3 tests/test_ai_assistant.py
+          python3 -m py_compile scripts/a16een-dev-agent
+          python3 tests/test_dev_agent.py
+          grep -Fq 'a16een-dev-agent' scripts/install.sh
           python3 -m py_compile scripts/a16een-quick-tools
           python3 tests/test_quick_tools.py
           python3 tests/test_reflections.py

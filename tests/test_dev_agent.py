@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory() as temporary:
     (source / "quickshell" / "a16een" / "ui").mkdir(parents=True)
     (source / "scripts").mkdir()
     (source / "docs").mkdir()
-    (source / "quickshell" / "a16een" / "ui" / "Example.qml").write_text('Item { width: 10 }\n')
+    (source / "quickshell" / "a16een" / "ui" / "Example.qml").write_text('import QtQuick\nItem { width: 10 }\n')
     (source / "scripts" / "a16een-ai").write_text("#!/usr/bin/env python3\n")
     (source / "docs" / "ARCHITECTURE.md").write_text("# A16EEN test fixture\n")
     env = os.environ.copy()
@@ -52,8 +52,8 @@ with tempfile.TemporaryDirectory() as temporary:
     assert found["ok"] and found["result"][0]["path"].endswith("Example.qml")
 
     prepared = invoke(env, "dev_prepare_changes", {"changes": [
-        {"path": "quickshell/a16een/ui/Example.qml", "operation": "write", "content": "Item { width: 20 }\n"},
-        {"path": "quickshell/a16een/ui/NewFeature.qml", "operation": "write", "content": "Item { objectName: \\"NewFeature\\" }\n"},
+        {"path": "quickshell/a16een/ui/Example.qml", "operation": "write", "content": "import QtQuick\nItem { width: 20 }\n"},
+        {"path": "quickshell/a16een/ui/NewFeature.qml", "operation": "write", "content": "import QtQuick\nItem { objectName: \\"NewFeature\\" }\n"},
     ]})
     assert prepared["ok"] and prepared["status"] == "prepared"
     task_id = prepared["task_id"]
