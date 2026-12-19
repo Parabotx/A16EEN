@@ -30,7 +30,7 @@ BACKUPS_DIR = STATE_DIR / "backups"
 MAX_FILES_PER_TASK = 20
 MAX_FILE_BYTES = 180_000
 MAX_TASK_BYTES = 650_000
-MAX_READ_BYTES = 70_000
+MAX_READ_BYTES = 160_000
 TEXT_SUFFIXES = {
     ".qml", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".sh",
     ".bash", ".kdl", ".conf", ".ini", ".css", ".scss", ".md", ".txt",

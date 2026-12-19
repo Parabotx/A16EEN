@@ -47,6 +47,10 @@ with tempfile.TemporaryDirectory() as temporary:
 
     read = invoke(env, "dev_read_file", {"path": "quickshell/a16een/ui/Example.qml"})
     assert read["ok"] and "width: 10" in read["result"]["content"]
+    large_file = source / "quickshell/a16een/ui/LargeComponent.qml"
+    large_file.write_text("import QtQuick\nItem { property string payload: \"" + ("x" * 85_000) + "\" }\n")
+    large_read = invoke(env, "dev_read_file", {"path": "quickshell/a16een/ui/LargeComponent.qml"})
+    assert large_read["ok"] and len(large_read["result"]["content"]) > 80_000
 
     found = invoke(env, "dev_search_code", {"query": "width: 10"})
     assert found["ok"] and found["result"][0]["path"].endswith("Example.qml")

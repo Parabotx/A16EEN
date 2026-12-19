@@ -44,6 +44,7 @@ GEMINI_FALLBACK_TIMEOUT_SECONDS = 28
 PROVIDERS = ("gemini", "groq")
 MAX_HISTORY_ITEMS = 48
 MAX_PROMPT_CHARS = 8000
+MAX_AI_REQUEST_BYTES = 700_000
 MAX_STORED_JSON_BYTES = 1_500_000
 MAX_STORED_CONVERSATIONS = 50
 MAX_STORED_MESSAGES = 80
@@ -228,7 +229,7 @@ def emit(value: dict[str, Any], code: int = 0) -> None:
     print(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
     raise SystemExit(code)
 
-def read_json_stdin(max_bytes: int = MAX_PROMPT_CHARS * 4) -> dict[str, Any]:
+def read_json_stdin(max_bytes: int = MAX_AI_REQUEST_BYTES) -> dict[str, Any]:
     line = sys.stdin.readline(max_bytes + 1)
     if not line:
         return {}
@@ -499,6 +500,8 @@ def validated_request(payload: dict[str, Any]) -> tuple[str, list[dict[str, Any]
         if not isinstance(parts, list) or len(parts) > 24:
             raise ValueError("Conversation message contains invalid parts.")
         cleaned.append(item)
+    if len(json.dumps(cleaned, ensure_ascii=False).encode("utf-8")) > MAX_AI_REQUEST_BYTES:
+        raise ValueError("The conversation context is too large. Start a new Build conversation and inspect fewer files at a time.")
     return mode, cleaned
 
 def groq_messages(history: list[dict[str, Any]], mode: str) -> list[dict[str, Any]]:
