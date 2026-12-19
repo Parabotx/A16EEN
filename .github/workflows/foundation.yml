@@ -89,7 +89,12 @@ jobs:
           python3 tests/test_ai_assistant.py
           python3 -m py_compile scripts/a16een-dev-agent
           python3 tests/test_dev_agent.py
+          bash -n scripts/a16een
+          bash -n tests/test_a16_cli_local_update.sh
+          bash tests/test_a16_cli_local_update.sh
           grep -Fq 'a16een-dev-agent' scripts/install.sh
+          grep -Fq -- '--deploy-only' scripts/install.sh
+          grep -Fq 'update-local)' scripts/a16een
           python3 -m py_compile scripts/a16een-quick-tools
           python3 tests/test_quick_tools.py
           python3 tests/test_reflections.py

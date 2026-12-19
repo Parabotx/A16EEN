@@ -61,6 +61,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert names["dev_prepare_changes"] is False
     assert names["dev_apply_task"] is True
     assert names["dev_rollback_task"] is True
+    assert names["dev_open_local_deploy"] is True
     assert "run_shell_command" not in names
 
     saved = invoke(env, "key", "set-stdin", input_text="test-gemini-key-123456\n")
@@ -208,6 +209,7 @@ query_tool = next(item["function"] for item in openai_tools if item["function"][
 assert not any(item["function"]["name"].startswith("dev_") for item in openai_tools)
 build_tools = ai_module.groq_tool_definitions("build")
 assert any(item["function"]["name"] == "dev_prepare_changes" for item in build_tools)
+assert any(item["function"]["name"] == "dev_open_local_deploy" for item in build_tools)
 assert query_tool["parameters"]["properties"]["query"]["type"] == "string"
 mixed_history = [
     {"role": "user", "parts": [{"text": "Turn the volume down"}]},
@@ -302,6 +304,7 @@ assert 'property string assistantMode: "normal"' in assistant_qml
 assert '{ id: "build", label: "Build", icon: "code.svg" }' in assistant_qml
 assert 'model: root.assistantModes' in assistant_qml
 assert '"dev_apply_task"' in assistant_qml and '"dev_rollback_task"' in assistant_qml
+assert '"dev_open_local_deploy"' in assistant_qml
 assert 'mode: root.assistantMode' in assistant_qml
 assert 'Math.max(80, chatPanel.height - providerSelector.height - modeSelector.height' in assistant_qml
 assert 'id: chatStatusRow' not in assistant_qml

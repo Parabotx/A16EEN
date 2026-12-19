@@ -31,6 +31,7 @@ with tempfile.TemporaryDirectory() as temporary:
     (source / "docs").mkdir()
     (source / "quickshell" / "a16een" / "ui" / "Example.qml").write_text('import QtQuick\nItem { width: 10 }\n')
     (source / "scripts" / "a16een-ai").write_text("#!/usr/bin/env python3\n")
+    (source / "scripts" / "install.sh").write_text("#!/usr/bin/env bash\n")
     (source / "docs" / "ARCHITECTURE.md").write_text("# A16EEN test fixture\n")
     env = os.environ.copy()
     env["HOME"] = str(home)
@@ -89,6 +90,21 @@ with tempfile.TemporaryDirectory() as temporary:
     assert "width: 10" in source_file.read_text()
     assert not new_file.exists()
     assert "width: 5" in runtime_file.read_text()
+
+    # The agent can only open the fixed local installer terminal after approval.
+    fake_bin = home / "bin"
+    fake_bin.mkdir(parents=True)
+    fake_foot = fake_bin / "foot"
+    fake_foot.write_text("#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > \"$A16_TEST_FOOT_ARGS\"\nsleep 1\n")
+    fake_foot.chmod(0o755)
+    env["PATH"] = str(fake_bin) + os.pathsep + env.get("PATH", "")
+    env["A16_TEST_FOOT_ARGS"] = str(temp / "foot-args")
+    deploy_denied = invoke(env, "dev_open_local_deploy")
+    assert deploy_denied["requires_confirmation"]
+    deployed = invoke(env, "dev_open_local_deploy", approved=True)
+    assert deployed["ok"] and "terminal" in deployed["result"].lower()
+    foot_args = Path(env["A16_TEST_FOOT_ARGS"]).read_text()
+    assert "--deploy-only" in foot_args and "install.sh" in foot_args
 
     traversal = invoke(env, "dev_read_file", {"path": "../outside.txt"}, expected=1)
     assert traversal["ok"] is False
