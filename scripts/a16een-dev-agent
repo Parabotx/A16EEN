@@ -1,0 +1,825 @@
+#!/usr/bin/env python3
+"""A16EEN's local, approval-gated source-code agent.
+
+The model only gets typed project operations. It never supplies shell commands.
+All paths are constrained to the user's A16EEN source checkout.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+HOME = Path(os.environ.get("HOME", str(Path.home()))).expanduser()
+CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME", str(HOME / ".config"))).expanduser()
+STATE_HOME = Path(os.environ.get("XDG_STATE_HOME", str(HOME / ".local/state"))).expanduser()
+DATA_HOME = Path(os.environ.get("XDG_DATA_HOME", str(HOME / ".local/share"))).expanduser()
+DEFAULT_SOURCE = DATA_HOME / "a16een" / "source"
+STATE_DIR = STATE_HOME / "a16een" / "ai" / "developer-agent"
+TASKS_DIR = STATE_DIR / "tasks"
+BACKUPS_DIR = STATE_DIR / "backups"
+MAX_FILES_PER_TASK = 20
+MAX_FILE_BYTES = 180_000
+MAX_TASK_BYTES = 650_000
+MAX_READ_BYTES = 160_000
+TEXT_SUFFIXES = {
+    ".qml", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".sh",
+    ".bash", ".kdl", ".conf", ".ini", ".css", ".scss", ".md", ".txt",
+    ".json", ".jsonc", ".svg", ".xml", ".html", ".yml", ".yaml", ".toml",
+    ".lua", ".rs", ".c", ".h", ".cpp", ".hpp", ".desktop", ".service",
+    ".target", ".timer", ".socket", ".rules", ".pam", ".lock", ".properties",
+}
+IGNORED_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".pytest_cache"}
+DENIED_NAMES = {
+    ".env", ".env.local", ".env.production", "gemini-api-key", "groq-api-key",
+    "id_rsa", "id_ed25519", "known_hosts", "authorized_keys", "credentials",
+    "secrets.json", "token", "tokens.json",
+}
+CONFIRMATION_ACTIONS = {"dev_apply_task", "dev_rollback_task", "dev_open_local_deploy"}
+
+
+def emit(value: dict[str, Any], code: int = 0) -> None:
+    print(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+    raise SystemExit(code)
+
+
+def json_input() -> dict[str, Any]:
+    raw = sys.stdin.readline(MAX_TASK_BYTES * 2 + 1)
+    if not raw:
+        return {}
+    if len(raw.encode("utf-8")) > MAX_TASK_BYTES * 2:
+        raise ValueError("The developer-agent request is too large.")
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError("Expected a JSON object.")
+    return data
+
+
+def source_root() -> Path:
+    raw = os.environ.get("A16EEN_SOURCE_DIR", str(DEFAULT_SOURCE))
+    root = Path(raw).expanduser()
+    if not root.exists() or not root.is_dir():
+        raise RuntimeError(
+            "The A16EEN source checkout was not found at " + str(root)
+            + ". Run the normal A16EEN update once, then try again."
+        )
+    resolved = root.resolve(strict=True)
+    if resolved == Path("/") or not (resolved / "quickshell" / "a16een").is_dir():
+        raise RuntimeError("The selected directory does not look like an A16EEN source checkout.")
+    return resolved
+
+
+def ensure_private_dirs() -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    TASKS_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    BACKUPS_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    for path in (STATE_DIR, TASKS_DIR, BACKUPS_DIR):
+        try:
+            path.chmod(0o700)
+        except OSError:
+            pass
+
+
+def sha256_file(path: Path) -> str | None:
+    if not path.exists():
+        return None
+    if path.is_symlink() or not path.is_file():
+        raise RuntimeError("Refusing to read a non-regular or symbolic-link file: " + str(path))
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def safe_relative(raw: Any) -> str:
+    if not isinstance(raw, str) or not raw or len(raw) > 300:
+        raise ValueError("Every project path must be a non-empty relative path.")
+    if "\\" in raw or "\x00" in raw or raw.startswith("/"):
+        raise ValueError("Project paths must use safe relative POSIX paths.")
+    path = PurePosixPath(raw)
+    if any(part in ("", ".", "..") for part in path.parts):
+        raise ValueError("Path traversal is not allowed.")
+    if not path.parts or path.parts[0] == ".git":
+        raise ValueError("Git internals are outside the developer agent's workspace.")
+    for part in path.parts:
+        folded = part.casefold()
+        if folded in DENIED_NAMES or folded.startswith(".env"):
+            raise ValueError("Credential and environment files are not accessible to the AI agent.")
+        if any(secret in folded for secret in ("api-key", "apikey", "private-key", "secret", "password")):
+            raise ValueError("Credential-like paths are not accessible to the AI agent.")
+    suffix = Path(path.name).suffix.lower()
+    if suffix and suffix not in TEXT_SUFFIXES:
+        raise ValueError("Binary and unsupported file types cannot be edited by the developer agent.")
+    return path.as_posix()
+
+
+def safe_source_path(root: Path, relative: str, allow_missing: bool = True, allow_directory: bool = False) -> Path:
+    relative = safe_relative(relative)
+    candidate = root.joinpath(*PurePosixPath(relative).parts)
+    current = root
+    for part in PurePosixPath(relative).parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError("Symbolic links are not followed by the developer agent: " + relative)
+    parent = candidate.parent.resolve(strict=False)
+    if parent != root and root not in parent.parents:
+        raise ValueError("The requested path escapes the A16EEN source directory.")
+    if candidate.exists() and not candidate.is_file() and not (allow_directory and candidate.is_dir()):
+        raise ValueError("Only regular source files can be read or changed.")
+    if not allow_missing and not candidate.is_file():
+        raise FileNotFoundError("Project file not found: " + relative)
+    return candidate
+
+
+def safe_runtime_path(base: Path, relative: str) -> Path:
+    if base.is_symlink():
+        raise ValueError("The A16EEN runtime directory is a symbolic link; refusing to deploy through it.")
+    if base.exists() and not base.is_dir():
+        raise ValueError("The A16EEN runtime destination root is not a directory.")
+    base_resolved = base.resolve(strict=False)
+    candidate = base_resolved.joinpath(*PurePosixPath(relative).parts)
+    current = base_resolved
+    for part in PurePosixPath(relative).parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError("A runtime destination is a symbolic link; refusing to overwrite it.")
+    parent = candidate.parent.resolve(strict=False)
+    if parent != base_resolved and base_resolved not in parent.parents:
+        raise ValueError("The runtime destination escapes the A16EEN configuration directory.")
+    if candidate.exists() and not candidate.is_file():
+        raise ValueError("The runtime destination is not a regular file.")
+    return candidate
+
+
+def runtime_target(relative: str) -> tuple[Path, str] | None:
+    prefix = "quickshell/a16een/"
+    if relative.startswith(prefix):
+        return CONFIG_HOME / "a16een" / "quickshell" / "a16een", relative[len(prefix):]
+    if relative.startswith("niri/"):
+        return CONFIG_HOME / "a16een" / "niri", relative[len("niri/"):]
+    if relative.startswith("lockscreen/"):
+        return CONFIG_HOME / "a16een" / "lockscreen", relative[len("lockscreen/"):]
+    return None
+
+
+def atomic_write(path: Path, content: str, mode: int | None = None) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    previous_mode = mode
+    if previous_mode is None and path.exists():
+        previous_mode = path.stat().st_mode & 0o777
+    if previous_mode is None:
+        previous_mode = 0o644
+    fd, temporary = tempfile.mkstemp(prefix="." + path.name + ".a16.", dir=str(path.parent))
+    try:
+        os.fchmod(fd, previous_mode)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as output:
+            output.write(content)
+            if not content.endswith("\n"):
+                output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, path)
+        temporary = ""
+    finally:
+        if temporary:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+
+
+def atomic_delete(path: Path) -> None:
+    if path.exists():
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Refusing to delete a non-regular file.")
+        path.unlink()
+
+
+def git_info(root: Path) -> dict[str, str]:
+    result = {"branch": "unknown", "revision": "unknown", "changes": "unavailable"}
+    for key, args in (
+        ("branch", ["branch", "--show-current"]),
+        ("revision", ["rev-parse", "--short", "HEAD"]),
+        ("changes", ["status", "--short"]),
+    ):
+        try:
+            run = subprocess.run(
+                ["git", "-C", str(root), *args], capture_output=True, text=True,
+                timeout=5, check=False,
+            )
+            if run.returncode == 0:
+                result[key] = (run.stdout or "").strip()[:5000] or ("clean" if key == "changes" else "unknown")
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return result
+
+
+def list_files(root: Path, directory: str = "", max_depth: int = 4, limit: int = 250) -> list[str]:
+    max_depth = max(1, min(int(max_depth), 6))
+    limit = max(1, min(int(limit), 500))
+    start = root if not directory else safe_source_path(root, directory, allow_directory=True)
+    if not start.is_dir():
+        raise ValueError("The requested project directory does not exist.")
+    output: list[str] = []
+    base_depth = len(start.relative_to(root).parts)
+    for current, dirs, files in os.walk(start, followlinks=False):
+        current_path = Path(current)
+        dirs[:] = sorted(d for d in dirs if d not in IGNORED_DIRS and not (current_path / d).is_symlink())
+        depth = len(current_path.relative_to(start).parts)
+        if depth >= max_depth:
+            dirs[:] = []
+        for filename in sorted(files):
+            path = current_path / filename
+            if path.is_symlink() or path.suffix.lower() not in TEXT_SUFFIXES:
+                continue
+            try:
+                relative = path.relative_to(root).as_posix()
+                safe_relative(relative)
+            except ValueError:
+                continue
+            output.append(relative)
+            if len(output) >= limit:
+                return output
+    return output
+
+
+def inspect_project(root: Path) -> dict[str, Any]:
+    files = list_files(root, "", 4, 500)
+    areas = {
+        "quickshell": sum(1 for p in files if p.startswith("quickshell/")),
+        "scripts": sum(1 for p in files if p.startswith("scripts/")),
+        "niri": sum(1 for p in files if p.startswith("niri/")),
+        "tests": sum(1 for p in files if p.startswith("tests/")),
+    }
+    overview = ""
+    try:
+        architecture = safe_source_path(root, "docs/ARCHITECTURE.md", allow_missing=False)
+        overview = architecture.read_text(encoding="utf-8", errors="replace")[:7000]
+    except (OSError, ValueError):
+        pass
+    return {
+        "name": "A16EEN",
+        "root": str(root),
+        "git": git_info(root),
+        "areas": areas,
+        "text_file_count_seen": len(files),
+        "sample_paths": files[:100],
+        "architecture_guide": overview,
+        "runtime": {
+            "quickshell_config": str(CONFIG_HOME / "a16een" / "quickshell" / "a16een"),
+            "niri_config": str(CONFIG_HOME / "a16een" / "niri"),
+        },
+    }
+
+
+def read_project_file(root: Path, raw_path: Any) -> dict[str, Any]:
+    relative = safe_relative(raw_path)
+    path = safe_source_path(root, relative, allow_missing=False)
+    size = path.stat().st_size
+    if size > MAX_READ_BYTES:
+        raise ValueError("That file is too large for one read. Use search or request a smaller component.")
+    content = path.read_text(encoding="utf-8", errors="replace")
+    return {"path": relative, "size": size, "content": content}
+
+
+def search_project(root: Path, raw_query: Any) -> list[dict[str, Any]]:
+    query = str(raw_query or "").strip()
+    if not query or len(query) > 160:
+        raise ValueError("Provide a search phrase between 1 and 160 characters.")
+    lowered = query.casefold()
+    matches: list[dict[str, Any]] = []
+    for relative in list_files(root, "", 6, 500):
+        path = safe_source_path(root, relative, allow_missing=False)
+        try:
+            if path.stat().st_size > 180_000:
+                continue
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except (OSError, UnicodeError):
+            continue
+        for index, line in enumerate(lines, 1):
+            if lowered in line.casefold():
+                matches.append({"path": relative, "line": index, "text": line.strip()[:260]})
+                if len(matches) >= 40:
+                    return matches
+    return matches
+
+
+def task_path(task_id: Any) -> Path:
+    value = str(task_id or "")
+    if not re.fullmatch(r"[a-f0-9]{12}", value):
+        raise ValueError("Invalid developer task identifier.")
+    return TASKS_DIR / (value + ".json")
+
+
+def save_task(task: dict[str, Any]) -> None:
+    ensure_private_dirs()
+    path = task_path(task["id"])
+    atomic_write(path, json.dumps(task, ensure_ascii=False, indent=2))
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+
+
+def load_task(task_id: Any) -> dict[str, Any]:
+    ensure_private_dirs()
+    path = task_path(task_id)
+    if not path.is_file() or path.is_symlink():
+        raise FileNotFoundError("Developer task was not found.")
+    if path.stat().st_size > MAX_TASK_BYTES * 2:
+        raise RuntimeError("Developer task data is unexpectedly large.")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("id") != str(task_id):
+        raise RuntimeError("Developer task data is invalid.")
+    return data
+
+
+def prepare_changes(root: Path, raw_changes: Any) -> dict[str, Any]:
+    if not isinstance(raw_changes, list) or not raw_changes or len(raw_changes) > MAX_FILES_PER_TASK:
+        raise ValueError("Prepare between 1 and 20 file changes at a time.")
+    unique: set[str] = set()
+    total = 0
+    entries: list[dict[str, Any]] = []
+    for item in raw_changes:
+        if not isinstance(item, dict):
+            raise ValueError("Each requested change must be an object.")
+        operation = str(item.get("operation", "write")).strip().lower()
+        if operation not in ("write", "delete"):
+            raise ValueError("Each change operation must be write or delete.")
+        relative = safe_relative(item.get("path"))
+        if relative in unique:
+            raise ValueError("The same file was included more than once: " + relative)
+        unique.add(relative)
+        source = safe_source_path(root, relative)
+        if operation == "write":
+            content = item.get("content")
+            if not isinstance(content, str):
+                raise ValueError("Every write operation needs complete UTF-8 file content.")
+            size = len(content.encode("utf-8"))
+            if size > MAX_FILE_BYTES:
+                raise ValueError("A proposed file exceeds the 180 KB safety limit: " + relative)
+            total += size
+            if total > MAX_TASK_BYTES:
+                raise ValueError("The total proposed change exceeds the 650 KB task limit.")
+            # Validate that content is encodable before storing it.
+            content.encode("utf-8")
+        else:
+            if "content" in item and item["content"] not in (None, ""):
+                raise ValueError("Delete operations must not include file content.")
+            content = None
+            if not source.exists():
+                raise ValueError("Cannot delete a file that does not exist: " + relative)
+        target = runtime_target(relative)
+        runtime_relative = None
+        expected_runtime = None
+        if target:
+            base, target_relative = target
+            runtime = safe_runtime_path(base, target_relative)
+            runtime_relative = target_relative
+            expected_runtime = sha256_file(runtime)
+        entries.append({
+            "path": relative,
+            "operation": operation,
+            "content": content,
+            "expected_source": sha256_file(source),
+            "runtime_base": str(target[0]) if target else None,
+            "runtime_path": runtime_relative,
+            "expected_runtime": expected_runtime,
+        })
+    task_id = uuid.uuid4().hex[:12]
+    task = {
+        "id": task_id,
+        "status": "prepared",
+        "created_at": int(time.time()),
+        "source_root": str(root),
+        "files": entries,
+        "summary": [entry["path"] + " (" + entry["operation"] + ")" for entry in entries],
+    }
+    save_task(task)
+    return {
+        "ok": True,
+        "task_id": task_id,
+        "status": "prepared",
+        "files": task["summary"],
+        "file_count": len(entries),
+        "total_bytes": total,
+        "message": "Changes are staged outside the live source. Nothing has been modified. Validate this task, then call dev_apply_task; A16EEN will ask the user to approve it.",
+    }
+
+
+def run_command(argv: list[str], input_text: str | None = None, timeout: int = 35) -> dict[str, Any]:
+    try:
+        result = subprocess.run(
+            argv, input=input_text, capture_output=True, text=True, timeout=timeout, check=False,
+            env={**os.environ, "QT_LOGGING_RULES": "*.debug=false"},
+        )
+    except FileNotFoundError:
+        return {"status": "skipped", "reason": argv[0] + " is not installed."}
+    except subprocess.TimeoutExpired:
+        return {"status": "failed", "reason": argv[0] + " timed out."}
+    output = ((result.stdout or "") + ("\n" + result.stderr if result.stderr else "")).strip()
+    return {"status": "passed" if result.returncode == 0 else "failed", "exit_code": result.returncode, "output": output[:2200]}
+
+
+def validate_task(root: Path, task: dict[str, Any]) -> dict[str, Any]:
+    if task.get("status") not in ("prepared", "validated"):
+        raise ValueError("Only a prepared task can be validated.")
+    reports: list[dict[str, Any]] = []
+    with tempfile.TemporaryDirectory(prefix="a16een-dev-validate-") as temporary:
+        temp_root = Path(temporary)
+        for entry in task.get("files", []):
+            relative = safe_relative(entry.get("path"))
+            content = entry.get("content")
+            operation = entry.get("operation")
+            if operation == "delete":
+                reports.append({"path": relative, "check": "file safety", "status": "passed", "output": "Deletion target is inside the source workspace."})
+                continue
+            if not isinstance(content, str):
+                raise ValueError("Prepared file content is missing.")
+            suffix = Path(relative).suffix.lower()
+            if suffix == ".py":
+                try:
+                    compile(content, relative, "exec")
+                    reports.append({"path": relative, "check": "Python syntax", "status": "passed"})
+                except SyntaxError as error:
+                    reports.append({"path": relative, "check": "Python syntax", "status": "failed", "output": str(error)})
+            elif suffix in (".sh", ".bash"):
+                reports.append({"path": relative, "check": "Shell syntax", **run_command(["bash", "-n"], content, 12)})
+            elif suffix in (".json", ".jsonc") and suffix == ".json":
+                try:
+                    json.loads(content)
+                    reports.append({"path": relative, "check": "JSON syntax", "status": "passed"})
+                except json.JSONDecodeError as error:
+                    reports.append({"path": relative, "check": "JSON syntax", "status": "failed", "output": str(error)})
+            elif suffix == ".qml":
+                parser = shutil.which("qmlformat")
+                if parser:
+                    temp_file = temp_root / (str(len(reports)) + "-" + Path(relative).name)
+                    temp_file.write_text(content, encoding="utf-8")
+                    reports.append({"path": relative, "check": "QML syntax", **run_command([parser, str(temp_file)], None, 25)})
+                else:
+                    reports.append({"path": relative, "check": "QML syntax", "status": "skipped", "output": "qmlformat is not installed; QML could not be parser-checked locally."})
+            elif suffix == ".kdl" and relative == "niri/config.kdl":
+                niri = shutil.which("niri")
+                if niri:
+                    staged_niri = temp_root / "niri"
+                    source_niri = root / "niri"
+                    if source_niri.is_dir():
+                        shutil.copytree(source_niri, staged_niri, symlinks=False)
+                    else:
+                        staged_niri.mkdir(parents=True, exist_ok=True)
+                    temp_file = staged_niri / "config.kdl"
+                    temp_file.write_text(content, encoding="utf-8")
+                    reports.append({"path": relative, "check": "Niri config validation", **run_command([niri, "validate", "--config", str(temp_file)], None, 20)})
+                else:
+                    reports.append({"path": relative, "check": "Niri config validation", "status": "skipped", "output": "Niri is not installed in this environment."})
+        failed = [item for item in reports if item.get("status") == "failed"]
+    task["validation"] = reports
+    task["validated_at"] = int(time.time())
+    task["status"] = "validated" if not failed else "validation_failed"
+    save_task(task)
+    return {"ok": not failed, "task_id": task["id"], "status": task["status"], "checks": reports,
+            "message": "All available checks passed. The live files are still unchanged." if not failed else "Validation failed. Fix the reported problems before applying this task."}
+
+
+def copy_backup(path: Path, destination: Path) -> bool:
+    if not path.exists():
+        return False
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Refusing to back up a non-regular or symbolic-link file: " + str(path))
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(path, destination)
+    return True
+
+
+def restore_file(path: Path, backup: Path | None, existed: bool) -> None:
+    if existed:
+        if backup is None or backup.is_symlink() or not backup.is_file():
+            raise RuntimeError("A required recovery backup is missing or unsafe: " + str(path))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name("." + path.name + ".restore-" + uuid.uuid4().hex[:8])
+        shutil.copy2(backup, temporary)
+        os.replace(temporary, path)
+    else:
+        atomic_delete(path)
+
+
+def apply_task(root: Path, task_id: Any, approved: bool) -> dict[str, Any]:
+    if not approved:
+        return {"ok": False, "requires_confirmation": True, "error": "The user must approve applying source-code changes."}
+    task = load_task(task_id)
+    if task.get("status") != "validated":
+        raise ValueError("Validate the prepared task successfully before applying it.")
+    if Path(task.get("source_root", "")).resolve() != root:
+        raise ValueError("This task belongs to a different A16EEN source checkout.")
+    for entry in task["files"]:
+        source = safe_source_path(root, entry["path"])
+        if sha256_file(source) != entry.get("expected_source"):
+            raise RuntimeError("Source changed after the proposal was prepared. Re-inspect and prepare a fresh task: " + entry["path"])
+        if entry.get("runtime_base"):
+            runtime = safe_runtime_path(Path(entry["runtime_base"]), entry["runtime_path"])
+            if sha256_file(runtime) != entry.get("expected_runtime"):
+                raise RuntimeError("The installed runtime file changed after the proposal was prepared. Refusing to overwrite it: " + entry["path"])
+
+    backup_dir = BACKUPS_DIR / task["id"]
+    if backup_dir.exists():
+        raise RuntimeError("A backup already exists for this task; refusing to reuse it.")
+    backup_dir.mkdir(parents=True, mode=0o700)
+    manifest: list[dict[str, Any]] = []
+    for entry in task["files"]:
+        source = safe_source_path(root, entry["path"])
+        source_backup = backup_dir / "source" / entry["path"]
+        source_existed = copy_backup(source, source_backup)
+        runtime_backup = None
+        runtime_existed = False
+        if entry.get("runtime_base"):
+            runtime = safe_runtime_path(Path(entry["runtime_base"]), entry["runtime_path"])
+            runtime_backup = backup_dir / "runtime" / str(len(manifest)) / Path(entry["runtime_path"]).name
+            runtime_existed = copy_backup(runtime, runtime_backup)
+        manifest.append({
+            "path": entry["path"],
+            "source_existed": source_existed,
+            "source_backup": str(source_backup) if source_existed else None,
+            "runtime_base": entry.get("runtime_base"),
+            "runtime_path": entry.get("runtime_path"),
+            "runtime_existed": runtime_existed,
+            "runtime_backup": str(runtime_backup) if runtime_existed and runtime_backup else None,
+        })
+    manifest_file = backup_dir / "manifest.json"
+    manifest_file.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    manifest_file.chmod(0o600)
+    try:
+        for entry in task["files"]:
+            source = safe_source_path(root, entry["path"])
+            if entry["operation"] == "delete":
+                atomic_delete(source)
+            else:
+                atomic_write(source, entry["content"])
+            if entry.get("runtime_base"):
+                base = Path(entry["runtime_base"])
+                runtime = safe_runtime_path(base, entry["runtime_path"])
+                if entry["operation"] == "delete":
+                    atomic_delete(runtime)
+                else:
+                    atomic_write(runtime, entry["content"])
+        task["status"] = "applied"
+        task["applied_at"] = int(time.time())
+        task["applied_hashes"] = {
+            entry["path"]: sha256_file(safe_source_path(root, entry["path"]))
+            for entry in task["files"] if entry["operation"] == "write"
+        }
+        task["applied_runtime_hashes"] = {
+            entry["path"]: sha256_file(safe_runtime_path(Path(entry["runtime_base"]), entry["runtime_path"]))
+            for entry in task["files"] if entry.get("runtime_base") and entry["operation"] == "write"
+        }
+        task["backup_dir"] = str(backup_dir)
+        save_task(task)
+    except Exception:
+        for item in reversed(manifest):
+            try:
+                restore_file(
+                    safe_source_path(root, item["path"]),
+                    Path(item["source_backup"]) if item["source_backup"] else None,
+                    item["source_existed"],
+                )
+                if item["runtime_base"]:
+                    restore_file(
+                        safe_runtime_path(Path(item["runtime_base"]), item["runtime_path"]),
+                        Path(item["runtime_backup"]) if item["runtime_backup"] else None,
+                        item["runtime_existed"],
+                    )
+            except Exception:
+                pass
+        raise
+    requires_restart = any(entry["path"].startswith("quickshell/a16een/") for entry in task["files"])
+    requires_niri_reload = any(entry["path"] == "niri/config.kdl" for entry in task["files"])
+    return {
+        "ok": True, "task_id": task["id"], "status": "applied",
+        "files": task["summary"], "requires_restart": requires_restart,
+        "requires_niri_reload": requires_niri_reload,
+        "source_updated": True, "runtime_files_deployed": sum(1 for entry in task["files"] if entry.get("runtime_base")),
+        "source_only_files": [entry["path"] for entry in task["files"] if not entry.get("runtime_base")],
+        "message": "The approved changes were backed up, applied to the local A16EEN source, and deployed to mapped live configuration files. Run the requested checks and restart the shell if needed.",
+    }
+
+
+def rollback_latest(root: Path, approved: bool) -> dict[str, Any]:
+    if not approved:
+        return {"ok": False, "requires_confirmation": True, "error": "The user must approve rolling back the latest AI change."}
+    ensure_private_dirs()
+    candidates: list[dict[str, Any]] = []
+    for path in TASKS_DIR.glob("*.json"):
+        if path.is_symlink():
+            continue
+        try:
+            task = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(task, dict) and task.get("status") == "applied":
+                candidates.append(task)
+        except (OSError, ValueError):
+            continue
+    if not candidates:
+        raise RuntimeError("There are no applied AI developer tasks to roll back.")
+    task = max(candidates, key=lambda item: int(item.get("applied_at", 0)))
+    if Path(task.get("source_root", "")).resolve() != root:
+        raise RuntimeError("The latest applied task belongs to a different source checkout.")
+    backup_dir = Path(task.get("backup_dir", ""))
+    manifest_path = backup_dir / "manifest.json"
+    if not manifest_path.is_file() or manifest_path.is_symlink():
+        raise RuntimeError("The rollback manifest is missing; no files were changed.")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    for entry in task["files"]:
+        current = safe_source_path(root, entry["path"])
+        expected_after = task.get("applied_hashes", {}).get(entry["path"])
+        if entry["operation"] == "write" and sha256_file(current) != expected_after:
+            raise RuntimeError("A file changed after the AI update. Refusing to overwrite newer work: " + entry["path"])
+        if entry["operation"] == "delete" and current.exists():
+            raise RuntimeError("A deleted file was recreated after the AI update. Refusing to overwrite newer work: " + entry["path"])
+        if entry.get("runtime_base"):
+            runtime = safe_runtime_path(Path(entry["runtime_base"]), entry["runtime_path"])
+            expected_runtime = task.get("applied_runtime_hashes", {}).get(entry["path"])
+            if entry["operation"] == "write" and sha256_file(runtime) != expected_runtime:
+                raise RuntimeError("An installed runtime file changed after the AI update. Refusing to overwrite newer work: " + entry["path"])
+            if entry["operation"] == "delete" and runtime.exists():
+                raise RuntimeError("A deleted runtime file was recreated after the AI update. Refusing to overwrite newer work: " + entry["path"])
+    for item in reversed(manifest):
+        restore_file(
+            safe_source_path(root, item["path"]),
+            Path(item["source_backup"]) if item["source_backup"] else None,
+            item["source_existed"],
+        )
+        if item["runtime_base"]:
+            restore_file(
+                safe_runtime_path(Path(item["runtime_base"]), item["runtime_path"]),
+                Path(item["runtime_backup"]) if item["runtime_backup"] else None,
+                item["runtime_existed"],
+            )
+    task["status"] = "rolled_back"
+    task["rolled_back_at"] = int(time.time())
+    save_task(task)
+    return {"ok": True, "task_id": task["id"], "status": "rolled_back", "files": task["summary"],
+            "message": "The latest AI change was restored from its backups. Restart Quickshell if restored UI files were active."}
+
+
+def open_local_deploy_terminal(root: Path) -> dict[str, Any]:
+    """Open a visible terminal for the fixed local-only deployment workflow."""
+    foot = shutil.which("foot")
+    if not foot:
+        raise RuntimeError("The foot terminal is unavailable. Run a16 -ul manually from a terminal.")
+    installer = safe_source_path(root, "scripts/install.sh", allow_missing=False)
+    command = [
+        foot, "--title", "A16EEN local deployment", "--hold", "--",
+        "bash", str(installer), "--non-interactive", "--deploy-only",
+    ]
+    try:
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+    except OSError as error:
+        raise RuntimeError("Could not open the local A16EEN deployment terminal: " + str(error))
+    time.sleep(0.25)
+    if process.poll() is not None:
+        raise RuntimeError("The deployment terminal closed before it could start. Run a16 -ul manually.")
+    return {
+        "ok": True,
+        "result": "Opened a dedicated terminal running the local A16EEN installer in deploy-only mode. Complete any sudo prompt there and read its final result. This action did not fetch from GitHub or reset the source checkout; the AI has not assumed deployment succeeded.",
+    }
+
+
+def task_status(task_id: Any = None) -> dict[str, Any]:
+    ensure_private_dirs()
+    if task_id:
+        task = load_task(task_id)
+        return {"ok": True, "task": {key: task.get(key) for key in ("id", "status", "created_at", "summary", "validation", "applied_at", "rolled_back_at")}}
+    tasks = []
+    for path in sorted(TASKS_DIR.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:20]:
+        if path.is_symlink():
+            continue
+        try:
+            task = json.loads(path.read_text(encoding="utf-8"))
+            tasks.append({key: task.get(key) for key in ("id", "status", "created_at", "summary", "applied_at", "rolled_back_at")})
+        except (OSError, ValueError):
+            continue
+    return {"ok": True, "tasks": tasks}
+
+
+def run_checks(root: Path, suite: str = "quick") -> dict[str, Any]:
+    if suite not in ("quick", "full"):
+        raise ValueError("Choose the quick or full check suite.")
+    reports: list[dict[str, Any]] = []
+    reports.append({
+        "check": "A16EEN AI regression tests",
+        **run_command([sys.executable, str(root / "tests" / "test_ai_assistant.py")], None, 70),
+    })
+    reports.append({
+        "check": "A16EEN developer-agent regression tests",
+        **run_command([sys.executable, str(root / "tests" / "test_dev_agent.py")], None, 70),
+    })
+    if suite == "full":
+        reports.append({
+            "check": "A16EEN Quick Tools tests",
+            **run_command([sys.executable, str(root / "tests" / "test_quick_tools.py")], None, 70),
+        })
+        scripts_dir = root / "scripts"
+        shell_failures = []
+        for path in sorted(scripts_dir.iterdir()):
+            if path.is_file() and not path.is_symlink() and (path.suffix in (".sh", "") or path.name.endswith(".bash")):
+                try:
+                    result = subprocess.run(["bash", "-n", str(path)], capture_output=True, text=True, timeout=12)
+                    if result.returncode != 0:
+                        shell_failures.append(path.name + ": " + (result.stderr or result.stdout)[:300])
+                except (OSError, subprocess.TimeoutExpired) as error:
+                    shell_failures.append(path.name + ": " + str(error))
+        reports.append({"check": "Shell syntax", "status": "failed" if shell_failures else "passed", "output": "\n".join(shell_failures)[:1800]})
+        py_files = [str(path) for path in (root / "scripts").glob("*.py") if path.is_file() and not path.is_symlink()]
+        if py_files:
+            reports.append({"check": "Python compile", **run_command([sys.executable, "-m", "py_compile", *py_files], None, 30)})
+    failed = [item for item in reports if item.get("status") == "failed"]
+    return {"ok": not failed, "suite": suite, "checks": reports,
+            "message": "All requested checks passed." if not failed else "One or more checks failed. Review the report before continuing."}
+
+
+def execute(name: str, args: dict[str, Any], approved: bool) -> dict[str, Any]:
+    if not isinstance(args, dict):
+        raise ValueError("Developer-agent arguments must be an object.")
+    if name in CONFIRMATION_ACTIONS and not approved:
+        return {"ok": False, "requires_confirmation": True, "error": "This developer action needs explicit user approval."}
+    root = source_root()
+    if name == "dev_inspect_project":
+        if args:
+            raise ValueError("dev_inspect_project takes no arguments.")
+        return {"ok": True, "result": inspect_project(root)}
+    if name == "dev_list_files":
+        if set(args) - {"directory", "max_depth", "limit"}:
+            raise ValueError("Unexpected file-list argument.")
+        return {"ok": True, "result": list_files(root, str(args.get("directory") or ""), args.get("max_depth", 4), args.get("limit", 250))}
+    if name == "dev_read_file":
+        if set(args) != {"path"}:
+            raise ValueError("dev_read_file needs only a path.")
+        return {"ok": True, "result": read_project_file(root, args["path"])}
+    if name == "dev_search_code":
+        if set(args) != {"query"}:
+            raise ValueError("dev_search_code needs only a query.")
+        return {"ok": True, "result": search_project(root, args["query"])}
+    if name == "dev_prepare_changes":
+        if set(args) != {"changes"}:
+            raise ValueError("dev_prepare_changes needs a changes array.")
+        return prepare_changes(root, args["changes"])
+    if name == "dev_validate_task":
+        if set(args) != {"task_id"}:
+            raise ValueError("dev_validate_task needs a task_id.")
+        return validate_task(root, load_task(args["task_id"]))
+    if name == "dev_apply_task":
+        if set(args) != {"task_id"}:
+            raise ValueError("dev_apply_task needs a task_id.")
+        return apply_task(root, args["task_id"], approved)
+    if name == "dev_rollback_task":
+        if args:
+            raise ValueError("dev_rollback_task takes no arguments.")
+        return rollback_latest(root, approved)
+    if name == "dev_task_status":
+        if set(args) - {"task_id"}:
+            raise ValueError("Unexpected task-status argument.")
+        return task_status(args.get("task_id"))
+    if name == "dev_run_checks":
+        if set(args) - {"suite"}:
+            raise ValueError("Unexpected check-suite argument.")
+        return run_checks(root, str(args.get("suite") or "quick"))
+    if name == "dev_open_local_deploy":
+        if args:
+            raise ValueError("dev_open_local_deploy takes no arguments.")
+        return open_local_deploy_terminal(root)
+    raise ValueError("Unknown developer-agent action.")
+
+
+def main() -> None:
+    try:
+        if sys.argv[1:] != ["execute"]:
+            emit({"ok": False, "error": "Use the typed execute entry point."}, 2)
+        payload = json_input()
+        name = str(payload.get("name") or "")
+        args = payload.get("args", {})
+        approved = payload.get("approved") is True
+        emit(execute(name, args, approved))
+    except SystemExit:
+        raise
+    except Exception as error:
+        emit({"ok": False, "error": str(error)[:1800]}, 1)
+
+
+if __name__ == "__main__":
+    main()

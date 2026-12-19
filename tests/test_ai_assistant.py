@@ -56,6 +56,12 @@ with tempfile.TemporaryDirectory() as temp:
     assert names["reboot_system"] is True
     assert names["power_off_system"] is True
     assert names["suspend_system"] is True
+    assert names["dev_inspect_project"] is False
+    assert names["dev_read_file"] is False
+    assert names["dev_prepare_changes"] is False
+    assert names["dev_apply_task"] is True
+    assert names["dev_rollback_task"] is True
+    assert names["dev_open_local_deploy"] is True
     assert "run_shell_command" not in names
 
     saved = invoke(env, "key", "set-stdin", input_text="test-gemini-key-123456\n")
@@ -165,10 +171,12 @@ def test_mode(mode: str) -> str:
 normal_prompt = test_mode("normal")
 explain_prompt = test_mode("explain")
 diagnose_prompt = test_mode("diagnose")
+build_prompt = test_mode("build")
 assert "general-purpose assistant" in normal_prompt
 assert "Prioritize explaining" in explain_prompt and "Do not change settings" in explain_prompt
 assert "Treat problem reports as an investigation" in diagnose_prompt
 assert "run_system_diagnostics" in diagnose_prompt and "diagnose_network" in diagnose_prompt
+assert "software-development agent" in build_prompt and "dev_prepare_changes" in build_prompt
 try:
     test_mode("surprise")
     raise AssertionError("Unknown assistant modes must be rejected.")
@@ -198,6 +206,10 @@ openai_tools = ai_module.groq_tool_definitions()
 assert openai_tools[0]["type"] == "function"
 assert openai_tools[0]["function"]["parameters"]["type"] == "object"
 query_tool = next(item["function"] for item in openai_tools if item["function"]["name"] == "list_applications")
+assert not any(item["function"]["name"].startswith("dev_") for item in openai_tools)
+build_tools = ai_module.groq_tool_definitions("build")
+assert any(item["function"]["name"] == "dev_prepare_changes" for item in build_tools)
+assert any(item["function"]["name"] == "dev_open_local_deploy" for item in build_tools)
 assert query_tool["parameters"]["properties"]["query"]["type"] == "string"
 mixed_history = [
     {"role": "user", "parts": [{"text": "Turn the volume down"}]},
@@ -236,6 +248,12 @@ with mock.patch.object(ai_module, "request_groq_completion", return_value=groq_r
         "mode": "normal",
         "history": [{"role": "user", "parts": [{"text": "Check system status"}]}],
     })
+with mock.patch.object(ai_module, "request_groq_completion", return_value=groq_response) as fake_build_groq:
+    ai_module.ask_groq({
+        "mode": "build",
+        "history": [{"role": "user", "parts": [{"text": "Inspect my A16EEN source"}]}],
+    })
+assert fake_build_groq.call_args.kwargs["mode"] == "build"
 assert parsed_groq["ok"] and parsed_groq["provider"] == "groq"
 assert parsed_groq["calls"][0]["id"] == "call_groq_01"
 assert parsed_groq["calls"][0]["name"] == "get_system_status"
@@ -283,7 +301,10 @@ assert 'function openConversation' in assistant_qml
 assert 'const firstPending = historySaveProcess.running ? 1 : 0' in assistant_qml
 assert 'id: historyOverlay' in assistant_qml
 assert 'property string assistantMode: "normal"' in assistant_qml
+assert '{ id: "build", label: "Build", icon: "code.svg" }' in assistant_qml
 assert 'model: root.assistantModes' in assistant_qml
+assert '"dev_apply_task"' in assistant_qml and '"dev_rollback_task"' in assistant_qml
+assert '"dev_open_local_deploy"' in assistant_qml
 assert 'mode: root.assistantMode' in assistant_qml
 assert 'Math.max(80, chatPanel.height - providerSelector.height - modeSelector.height' in assistant_qml
 assert 'id: chatStatusRow' not in assistant_qml

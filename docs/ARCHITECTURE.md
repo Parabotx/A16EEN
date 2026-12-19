@@ -79,3 +79,8 @@ A16EEN compositor
 **No component should become indispensable merely because it is convenient.**
 
 We want replaceable layers, small interfaces, and an architecture that lets the project evolve without a rewrite.
+
+
+## AI Developer Agent
+
+See [AI_DEVELOPER_AGENT.md](AI_DEVELOPER_AGENT.md) for Build mode, local source inspection, staged multi-file edits, validation, approval, deployment, tests, and rollback. The implementation is split between the AI provider/function-call coordinator in `scripts/a16een-ai` and the constrained local filesystem executor in `scripts/a16een-dev-agent`. The executor is deliberately scoped to the A16EEN source checkout and has no arbitrary shell or privileged execution capability.

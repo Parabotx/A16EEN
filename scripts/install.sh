@@ -68,11 +68,13 @@ ttf-roboto-mono
 "
 
 interactive=1
+SKIP_DEPS=0
 for arg in "$@"; do
     case "$arg" in
         --non-interactive|-y) interactive=0 ;;
+        --deploy-only) interactive=0; SKIP_DEPS=1 ;;
         --help|-h)
-            echo "Usage: bash scripts/install.sh [--non-interactive]"
+            echo "Usage: bash scripts/install.sh [--non-interactive] [--deploy-only]"
             exit 0
             ;;
         *) echo "Unknown option: $arg" >&2; exit 1 ;;
@@ -96,7 +98,8 @@ if [ "$interactive" -eq 1 ] && [ -t 0 ]; then
         *) echo "Invalid choice."; exit 1 ;;
     esac
 else
-    SKIP_DEPS=0
+    # Keep the --deploy-only choice made on the command line.
+    :
 fi
 
 echo "==> Checking A16EEN dependencies"
@@ -522,6 +525,7 @@ sudo install -Dm755 "$ROOT_DIR/scripts/a16een-music" /usr/local/bin/a16een-music
 sudo install -Dm755 "$ROOT_DIR/scripts/a16een-music-diagnose" /usr/local/bin/a16een-music-diagnose
 sudo install -Dm755 "$ROOT_DIR/scripts/a16een-widget-settings" /usr/local/bin/a16een-widget-settings
 sudo install -Dm755 "$ROOT_DIR/scripts/a16een-ai" /usr/local/bin/a16een-ai
+sudo install -Dm755 "$ROOT_DIR/scripts/a16een-dev-agent" /usr/local/bin/a16een-dev-agent
 sudo install -Dm755 "$ROOT_DIR/scripts/a16een-icon-theme" /usr/local/bin/a16een-icon-theme
 sudo install -Dm755 "$ROOT_DIR/scripts/a16een-navbar" /usr/local/bin/a16een-navbar
 sudo install -Dm755 "$ROOT_DIR/scripts/a16een-navbar-appearance" /usr/local/bin/a16een-navbar-appearance
