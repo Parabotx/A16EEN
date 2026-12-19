@@ -123,7 +123,7 @@ def safe_relative(raw: Any) -> str:
     return path.as_posix()
 
 
-def safe_source_path(root: Path, relative: str, allow_missing: bool = True) -> Path:
+def safe_source_path(root: Path, relative: str, allow_missing: bool = True, allow_directory: bool = False) -> Path:
     relative = safe_relative(relative)
     candidate = root.joinpath(*PurePosixPath(relative).parts)
     current = root
@@ -134,7 +134,7 @@ def safe_source_path(root: Path, relative: str, allow_missing: bool = True) -> P
     parent = candidate.parent.resolve(strict=False)
     if parent != root and root not in parent.parents:
         raise ValueError("The requested path escapes the A16EEN source directory.")
-    if candidate.exists() and not candidate.is_file():
+    if candidate.exists() and not candidate.is_file() and not (allow_directory and candidate.is_dir()):
         raise ValueError("Only regular source files can be read or changed.")
     if not allow_missing and not candidate.is_file():
         raise FileNotFoundError("Project file not found: " + relative)
@@ -142,6 +142,8 @@ def safe_source_path(root: Path, relative: str, allow_missing: bool = True) -> P
 
 
 def safe_runtime_path(base: Path, relative: str) -> Path:
+    if base.is_symlink():
+        raise ValueError("The A16EEN runtime directory is a symbolic link; refusing to deploy through it.")
     base.mkdir(parents=True, exist_ok=True)
     base_resolved = base.resolve(strict=True)
     candidate = base_resolved.joinpath(*PurePosixPath(relative).parts)
@@ -224,7 +226,7 @@ def git_info(root: Path) -> dict[str, str]:
 def list_files(root: Path, directory: str = "", max_depth: int = 4, limit: int = 250) -> list[str]:
     max_depth = max(1, min(int(max_depth), 6))
     limit = max(1, min(int(limit), 500))
-    start = root if not directory else safe_source_path(root, directory)
+    start = root if not directory else safe_source_path(root, directory, allow_directory=True)
     if not start.is_dir():
         raise ValueError("The requested project directory does not exist.")
     output: list[str] = []
@@ -258,10 +260,12 @@ def inspect_project(root: Path) -> dict[str, Any]:
         "niri": sum(1 for p in files if p.startswith("niri/")),
         "tests": sum(1 for p in files if p.startswith("tests/")),
     }
-    architecture = root / "docs" / "ARCHITECTURE.md"
     overview = ""
-    if architecture.is_file() and not architecture.is_symlink():
+    try:
+        architecture = safe_source_path(root, "docs/ARCHITECTURE.md", allow_missing=False)
         overview = architecture.read_text(encoding="utf-8", errors="replace")[:7000]
+    except (OSError, ValueError):
+        pass
     return {
         "name": "A16EEN",
         "root": str(root),
@@ -544,7 +548,9 @@ def apply_task(root: Path, task_id: Any, approved: bool) -> dict[str, Any]:
             "runtime_existed": runtime_existed,
             "runtime_backup": str(runtime_backup) if runtime_existed and runtime_backup else None,
         })
-    (backup_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    manifest_file = backup_dir / "manifest.json"
+    manifest_file.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    manifest_file.chmod(0o600)
     try:
         for entry in task["files"]:
             source = safe_source_path(root, entry["path"])
@@ -564,6 +570,10 @@ def apply_task(root: Path, task_id: Any, approved: bool) -> dict[str, Any]:
         task["applied_hashes"] = {
             entry["path"]: sha256_file(safe_source_path(root, entry["path"]))
             for entry in task["files"] if entry["operation"] == "write"
+        }
+        task["applied_runtime_hashes"] = {
+            entry["path"]: sha256_file(safe_runtime_path(Path(entry["runtime_base"]), entry["runtime_path"]))
+            for entry in task["files"] if entry.get("runtime_base") and entry["operation"] == "write"
         }
         task["backup_dir"] = str(backup_dir)
         save_task(task)
@@ -625,6 +635,15 @@ def rollback_latest(root: Path, approved: bool) -> dict[str, Any]:
         expected_after = task.get("applied_hashes", {}).get(entry["path"])
         if entry["operation"] == "write" and sha256_file(current) != expected_after:
             raise RuntimeError("A file changed after the AI update. Refusing to overwrite newer work: " + entry["path"])
+        if entry["operation"] == "delete" and current.exists():
+            raise RuntimeError("A deleted file was recreated after the AI update. Refusing to overwrite newer work: " + entry["path"])
+        if entry.get("runtime_base"):
+            runtime = safe_runtime_path(Path(entry["runtime_base"]), entry["runtime_path"])
+            expected_runtime = task.get("applied_runtime_hashes", {}).get(entry["path"])
+            if entry["operation"] == "write" and sha256_file(runtime) != expected_runtime:
+                raise RuntimeError("An installed runtime file changed after the AI update. Refusing to overwrite newer work: " + entry["path"])
+            if entry["operation"] == "delete" and runtime.exists():
+                raise RuntimeError("A deleted runtime file was recreated after the AI update. Refusing to overwrite newer work: " + entry["path"])
     for item in reversed(manifest):
         restore_file(
             safe_source_path(root, item["path"]),
