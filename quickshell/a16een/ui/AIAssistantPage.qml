@@ -386,7 +386,8 @@ Item {
             "reboot_system",
             "power_off_system",
             "dev_apply_task",
-            "dev_rollback_task"
+            "dev_rollback_task",
+            "dev_open_local_deploy"
         ].includes(String(name || ""))
     }
 
@@ -399,7 +400,8 @@ Item {
             reboot_system: "Restart the computer",
             power_off_system: "Shut down the computer",
             dev_apply_task: "Apply prepared A16EEN code changes",
-            dev_rollback_task: "Roll back the latest AI code changes"
+            dev_rollback_task: "Roll back the latest AI code changes",
+            dev_open_local_deploy: "Deploy local A16EEN source changes"
         }
         return titles[name] || "Run system action"
     }
@@ -413,7 +415,8 @@ Item {
             reboot_system: "This will restart the entire computer and close running applications. Save your work before continuing.",
             power_off_system: "This will power off the entire computer and close running applications. Save your work before continuing.",
             dev_apply_task: "This will write the validated changes to your local A16EEN source and mapped live desktop files. Existing files are backed up first, and concurrent edits block the operation.",
-            dev_rollback_task: "This restores the latest AI-applied task from its backups. Changes made after that task are protected; a conflict cancels rollback."
+            dev_rollback_task: "This restores the latest AI-applied task from its backups. Changes made after that task are protected; a conflict cancels rollback.",
+            dev_open_local_deploy: "This opens a terminal to run the local A16EEN installer with package installation skipped. It can replace A16EEN-managed system tools and may ask for your sudo password. It does not download updates or reset your local source."
         }
         return explanations[name] || "This action changes your desktop session."
     }
@@ -426,6 +429,7 @@ Item {
         if (name === "logout_session") return "Log out"
         if (name === "dev_apply_task") return "Apply changes"
         if (name === "dev_rollback_task") return "Roll back"
+        if (name === "dev_open_local_deploy") return "Open deploy terminal"
         return "Close window"
     }
 
