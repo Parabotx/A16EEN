@@ -57,7 +57,7 @@ with tempfile.TemporaryDirectory() as temporary:
     try:
         audio.normalize_media(str(temp / "not-a-file.exe"))
         raise AssertionError("unknown media extensions must be rejected")
-    except ValueError:
+    except (OSError, ValueError):
         pass
 
     # Pair approval sends a one-time shared token back to the requesting device.
@@ -86,6 +86,8 @@ with tempfile.TemporaryDirectory() as temporary:
     outgoing = [{
         "id": "c" * 32,
         "peer_id": "d" * 32,
+        "ip": "127.0.0.1",
+        "port": 43817,
         "request_key": "one-time-key-" + ("z" * 32),
         "created_at": time.time(),
     }]

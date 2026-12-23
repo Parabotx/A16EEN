@@ -402,6 +402,12 @@ def handle_pair_complete(payload: dict[str, Any], remote_ip: str) -> dict[str, A
         request = next((item for item in state["outgoing"] if item.get("id") == request_id), None)
         if not request or not hmac.compare_digest(str(request.get("request_key") or ""), request_key):
             raise ValueError("The pairing request expired or does not match.")
+        if (
+            str(request.get("peer_id") or "") != peer_id
+            or str(request.get("ip") or "") != remote_ip
+            or int(request.get("port", 0)) != peer_port
+        ):
+            raise ValueError("The pairing confirmation came from a different device than the one requested.")
         state["peers"] = [peer for peer in state["peers"] if peer.get("id") != peer_id]
         state["peers"].append({
             "id": peer_id, "name": peer_name, "ip": remote_ip, "port": peer_port,
