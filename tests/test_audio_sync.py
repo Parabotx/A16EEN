@@ -22,12 +22,14 @@ with tempfile.TemporaryDirectory() as temporary:
     os.environ["XDG_CONFIG_HOME"] = str(temp / "config")
     os.environ["XDG_STATE_HOME"] = str(temp / "state")
     os.environ["XDG_RUNTIME_DIR"] = str(temp / "runtime")
-    spec = importlib.util.spec_from_file_location("a16een_audio_sync", SCRIPT)
-    audio = importlib.util.module_from_spec(spec)
-    assert spec and spec.loader
+    import importlib.machinery
     import sys
+    loader = importlib.machinery.SourceFileLoader("a16een_audio_sync", str(SCRIPT))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None
+    audio = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = audio
-    spec.loader.exec_module(audio)
+    loader.exec_module(audio)
 
     audio.STATE_DIR = temp / "state" / "a16een" / "audio-sync"
     audio.STATE_FILE = audio.STATE_DIR / "state.json"
