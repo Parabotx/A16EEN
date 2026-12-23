@@ -362,6 +362,12 @@ Item {
                     delegate: Rectangle {
                         id: peerRow
                         required property var modelData
+                        property real previewVolume: Number(modelData.volume || 0)
+                        property bool volumeDragging: false
+                        onModelDataChanged: {
+                            if (!volumeDragging)
+                                previewVolume = Number(modelData.volume || 0)
+                        }
                         width: parent.width
                         height: modelData.role === "controller" ? 69 : 49
                         radius: 10
@@ -439,7 +445,7 @@ Item {
                                     color: root.borderColor
 
                                     Rectangle {
-                                        width: volumeTrack.width * Math.max(0, Math.min(100, Number(peerRow.modelData.volume || 0))) / 100
+                                        width: volumeTrack.width * Math.max(0, Math.min(100, peerRow.previewVolume)) / 100
                                         height: parent.height
                                         radius: 3
                                         color: root.accentColor
@@ -449,14 +455,33 @@ Item {
                                         anchors.fill: parent
                                         anchors.margins: -8
                                         cursorShape: Qt.PointingHandCursor
-                                        onClicked: mouse => root.setPeerVolume(peerRow.modelData.id,
-                                            100 * Math.max(0, Math.min(1, mouse.x / volumeTrack.width)))
+                                        enabled: peerRow.modelData.online && !root.busy
+                                        function updateValue(mouse) {
+                                            const inset = (width - volumeTrack.width) / 2
+                                            peerRow.previewVolume = Math.round(100 * Math.max(0,
+                                                Math.min(1, (mouse.x - inset) / volumeTrack.width)))
+                                        }
+                                        onPressed: mouse => {
+                                            peerRow.volumeDragging = true
+                                            updateValue(mouse)
+                                        }
+                                        onPositionChanged: mouse => {
+                                            if (pressed)
+                                                updateValue(mouse)
+                                        }
+                                        onReleased: {
+                                            peerRow.volumeDragging = false
+                                            root.setPeerVolume(peerRow.modelData.id, peerRow.previewVolume)
+                                        }
+                                        onCanceled: peerRow.volumeDragging = false
                                     }
                                 }
 
                                 Text {
                                     width: 24
-                                    text: peerRow.modelData.online ? String(peerRow.modelData.volume) + "%" : "—"
+                                    text: peerRow.modelData.online
+                                        ? String(peerRow.volumeDragging ? peerRow.previewVolume : peerRow.modelData.volume) + "%"
+                                        : "—"
                                     color: root.secondaryColor
                                     font.pixelSize: 7
                                     horizontalAlignment: Text.AlignRight
