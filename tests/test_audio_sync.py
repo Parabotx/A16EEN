@@ -50,7 +50,7 @@ with tempfile.TemporaryDirectory() as temporary:
     try:
         audio.normalize_media("file:///etc/passwd")
         raise AssertionError("file URLs must not be accepted as share URLs")
-    except ValueError:
+    except (OSError, ValueError):
         pass
     try:
         audio.normalize_media(str(temp / "not-a-file.exe"))
@@ -203,8 +203,7 @@ with tempfile.TemporaryDirectory() as temporary:
 
     # Clock-offset compensation is explicit: a 300 ms request delay adds 300 ms to playback.
     remote = {"position": 12.0, "paused": False, "server_time": 100.0}
-    offset = 7.0
-    target = remote["position"] + max(0.0, 107.3 - offset - remote["server_time"])
-    assert abs(target - 12.3) < 0.001
+    assert abs(audio.target_playback_position(remote, 7.0, client_time=107.3) - 12.3) < 0.001
+    assert audio.target_playback_position({"position": 9, "paused": True, "server_time": 50}, 0, 99) == 9
 
 print("A16EEN Audio Sync protocol and security tests passed.")

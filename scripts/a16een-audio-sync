@@ -367,6 +367,8 @@ def handle_pair_request(payload: dict[str, Any], remote_ip: str) -> dict[str, An
         existing = next((item for item in state["incoming"] if item.get("id") == request_id), None)
         if existing:
             return {"ok": True, "pending": True}
+        if len(state["incoming"]) >= 12:
+            raise ValueError("This device already has several pending pairing requests.")
         state["incoming"].append({
             "id": request_id,
             "sender_id": sender_id,
@@ -512,7 +514,8 @@ def _wpctl_volume() -> int | None:
 
 
 def get_system_volume() -> int:
-    return _wpctl_volume() if _wpctl_volume() is not None else 100
+    value = _wpctl_volume()
+    return value if value is not None else 100
 
 
 def set_system_volume(percent: Any) -> dict[str, Any]:
@@ -705,6 +708,11 @@ def local_session_state(peer: dict[str, Any] | None = None) -> dict[str, Any]:
     sock_path = Path(str(session.get("player_socket") or ""))
     status = mpv_status(sock_path)
     if not status:
+        with _STATE_LOCK:
+            latest = read_state()
+            if isinstance(latest.get("session"), dict) and latest["session"].get("id") == session.get("id"):
+                latest["session"] = None
+                save_state(latest)
         return {"active": False, "host_id": state["device_id"], "server_time": time.time()}
     try:
         kind, source = normalize_media(status["path"])
@@ -739,13 +747,6 @@ def local_session_state(peer: dict[str, Any] | None = None) -> dict[str, Any]:
         port = server_port()
         payload["media_url"] = (
             "http://" + peer_ip_for_server() + ":" + str(port)
-            + "/v1/media/" + str(session["id"])
-            + "?token=" + urllib.parse.quote(token, safe="")
-        )
-        # peer_ip_for_server is replaced with the address used to connect for
-        # public LAN interfaces when a request-specific Host header is supplied.
-        payload["media_url"] = (
-            "http://" + urllib.parse.quote(peer_ip_for_server(), safe="") + ":" + str(port)
             + "/v1/media/" + str(session["id"])
             + "?token=" + urllib.parse.quote(token, safe="")
         )
@@ -814,6 +815,14 @@ def start_follower_player(media_url: str) -> None:
     raise RuntimeError("MPV did not start the synchronized media stream.")
 
 
+def target_playback_position(remote: dict[str, Any], offset: float, client_time: float | None = None) -> float:
+    now = time.time() if client_time is None else float(client_time)
+    target = max(0.0, float(remote.get("position", 0)))
+    if not remote.get("paused"):
+        target += max(0.0, now - float(offset) - float(remote.get("server_time", now)))
+    return target
+
+
 def apply_follower_state(peer: dict[str, Any], remote: dict[str, Any], offset: float) -> None:
     session_id = str(remote.get("session_id") or "")
     media_url = str(remote.get("media_url") or "")
@@ -840,9 +849,7 @@ def apply_follower_state(peer: dict[str, Any], remote: dict[str, Any], offset: f
         status = mpv_status(SYNC_PLAYER_SOCKET)
         if not status:
             return
-        target = max(0.0, float(remote.get("position", 0)))
-        if not remote.get("paused"):
-            target += max(0.0, time.time() - offset - float(remote.get("server_time", time.time())))
+        target = target_playback_position(remote, offset)
         if abs(float(status.get("position", 0)) - target) > 0.45:
             mpv_command(SYNC_PLAYER_SOCKET, ["seek", target, "absolute+exact"], timeout=0.35)
         if bool(status.get("paused")) != bool(remote.get("paused")):
@@ -856,6 +863,11 @@ def follower_loop() -> None:
     while not _STOP.is_set():
         try:
             state = read_state()
+            if isinstance(state.get("session"), dict) and state["session"].get("active"):
+                local_status = local_session_state(None)
+                if local_status.get("active"):
+                    _STOP.wait(0.45)
+                    continue
             hosts = [peer for peer in state["peers"] if peer.get("role") == "receiver"]
             remote_found = None
             remote_peer = None
