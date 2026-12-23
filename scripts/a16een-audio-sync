@@ -45,7 +45,7 @@ MAX_MEDIA_BYTES = 8 * 1024 * 1024 * 1024
 REQUEST_TTL_SECONDS = 180
 STATE_HOME = Path(os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local/state")).expanduser()
 CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")).expanduser()
-RUNTIME_HOME = Path(os.environ.get("XDG_RUNTIME_DIR") or (STATE_HOME / "a16een/runtime")).expanduser()
+RUNTIME_HOME = Path(os.environ.get("XDG_RUNTIME_DIR") or (STATE_HOME / "a16een")).expanduser()
 STATE_DIR = STATE_HOME / "a16een" / "audio-sync"
 STATE_FILE = STATE_DIR / "state.json"
 SYNC_PLAYER_SOCKET = RUNTIME_HOME / "a16een-audio-sync-player.sock"
@@ -829,8 +829,10 @@ def apply_follower_state(peer: dict[str, Any], remote: dict[str, Any], offset: f
     if not session_id or not media_url:
         return
     with _FOLLOWER_LOCK:
+        revision = int(remote.get("revision", 1))
         changed = (
             _FOLLOWER.get("session_id") != session_id
+            or _FOLLOWER.get("revision") != revision
             or _FOLLOWER.get("media_url") != media_url
             or _FOLLOWER.get("host_id") != peer.get("id")
         )
@@ -840,6 +842,7 @@ def apply_follower_state(peer: dict[str, Any], remote: dict[str, Any], offset: f
             start_follower_player(media_url)
             _FOLLOWER.update({
                 "session_id": session_id,
+                "revision": revision,
                 "media_url": media_url,
                 "host_id": peer.get("id"),
                 "host_name": peer.get("name"),
