@@ -1,0 +1,1317 @@
+#!/usr/bin/env python3
+"""A16EEN LAN Audio Sync: approved pairing, shared media and per-device volume."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import http.server
+import ipaddress
+import json
+import mimetypes
+import os
+import re
+import secrets
+import select
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from pathlib import Path
+from typing import Any
+
+APP_VERSION = "1"
+HTTP_PORT = 43817
+DISCOVERY_PORT = 43818
+DISCOVERY_MAGIC = b"A16EEN_AUDIO_SYNC_V1"
+MEDIA_EXTENSIONS = {
+    ".mp3", ".flac", ".ogg", ".oga", ".opus", ".m4a", ".wav", ".aac",
+    ".wma", ".aiff", ".aif", ".ape", ".mpc", ".mka", ".webm", ".mp4",
+    ".m4v", ".mkv", ".mov", ".avi", ".mpeg", ".mpg", ".mp3", ".3gp",
+    ".ogv", ".ts", ".wavpack", ".wv", ".m2ts", ".mts", ".flv"
+}
+VIDEO_EXTENSIONS = {
+    ".webm", ".mp4", ".m4v", ".mkv", ".mov", ".avi", ".mpeg", ".mpg",
+    ".3gp", ".ogv", ".ts", ".m2ts", ".mts", ".flv"
+}
+MAX_JSON_BYTES = 16_384
+MAX_MEDIA_BYTES = 8 * 1024 * 1024 * 1024
+REQUEST_TTL_SECONDS = 180
+STATE_HOME = Path(os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local/state")).expanduser()
+CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")).expanduser()
+RUNTIME_HOME = Path(os.environ.get("XDG_RUNTIME_DIR") or (STATE_HOME / "a16een/runtime")).expanduser()
+STATE_DIR = STATE_HOME / "a16een" / "audio-sync"
+STATE_FILE = STATE_DIR / "state.json"
+SYNC_PLAYER_SOCKET = RUNTIME_HOME / "a16een-audio-sync-player.sock"
+SYNC_PLAYER_PID = STATE_DIR / "player.pid"
+EXTERNAL_MPV_SOCKET = CONFIG_HOME / "a16een" / "mpv.sock"
+MUSIC_PLAYER_SOCKET = RUNTIME_HOME / "a16een-music.sock"
+MPV_BIN = "mpv"
+_STATE_LOCK = threading.RLock()
+_FOLLOWER_LOCK = threading.RLock()
+_FOLLOWER: dict[str, Any] = {"session_id": "", "host_id": "", "media_url": "", "error": ""}
+_HTTP_SERVER: http.server.ThreadingHTTPServer | None = None
+_STOP = threading.Event()
+
+
+def emit(value: dict[str, Any], code: int = 0) -> None:
+    print(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+    raise SystemExit(code)
+
+
+def ensure_dirs() -> None:
+    for path in (STATE_DIR, RUNTIME_HOME, STATE_DIR / "backups"):
+        path.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            path.chmod(0o700)
+        except OSError:
+            pass
+
+
+def atomic_write(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name("." + path.name + "." + secrets.token_hex(5) + ".tmp")
+    try:
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+        try:
+            path.chmod(0o600)
+        except OSError:
+            pass
+    finally:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def new_state() -> dict[str, Any]:
+    return {
+        "device_id": uuid.uuid4().hex,
+        "device_name": socket.gethostname()[:64] or "A16EEN device",
+        "peers": [],
+        "incoming": [],
+        "outgoing": [],
+        "session": None,
+    }
+
+
+def read_state() -> dict[str, Any]:
+    ensure_dirs()
+    try:
+        if STATE_FILE.is_symlink() or STATE_FILE.stat().st_size > 512_000:
+            raise ValueError("Unsafe or oversized Audio Sync state file.")
+        data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("Invalid Audio Sync state.")
+    except FileNotFoundError:
+        data = new_state()
+    except (OSError, ValueError, json.JSONDecodeError):
+        backup = STATE_DIR / ("state-corrupt-" + str(int(time.time())) + ".json")
+        try:
+            if STATE_FILE.is_file() and not STATE_FILE.is_symlink():
+                shutil.copy2(STATE_FILE, backup)
+        except OSError:
+            pass
+        data = new_state()
+    data.setdefault("device_id", uuid.uuid4().hex)
+    data.setdefault("device_name", socket.gethostname()[:64] or "A16EEN device")
+    for key in ("peers", "incoming", "outgoing"):
+        if not isinstance(data.get(key), list):
+            data[key] = []
+    if not isinstance(data.get("session"), dict):
+        data["session"] = None
+    return data
+
+
+def save_state(data: dict[str, Any]) -> None:
+    ensure_dirs()
+    atomic_write(STATE_FILE, json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def clean_expired_requests(data: dict[str, Any]) -> bool:
+    cutoff = time.time() - REQUEST_TTL_SECONDS
+    changed = False
+    for key in ("incoming", "outgoing"):
+        before = len(data[key])
+        data[key] = [
+            item for item in data[key]
+            if isinstance(item, dict) and float(item.get("created_at", 0)) >= cutoff
+        ]
+        changed = changed or len(data[key]) != before
+    return changed
+
+
+def safe_peer_ip(raw: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(str(raw).split("%", 1)[0])
+        return bool(ip.is_private or ip.is_loopback or ip.is_link_local)
+    except ValueError:
+        return False
+
+
+def normalize_media(raw: str) -> tuple[str, str]:
+    """Return (kind, source); only a selected media file or HTTP(S) URL is shareable."""
+    value = str(raw or "").strip()
+    if not value or len(value) > 4096:
+        raise ValueError("Choose a media file or HTTP(S) media URL.")
+    parsed = urllib.parse.urlparse(value)
+    if parsed.scheme:
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError("Only HTTP(S) media URLs can be shared.")
+        return "url", value
+    path = Path(value).expanduser().resolve(strict=True)
+    if not path.is_file() or path.is_symlink():
+        raise ValueError("Choose an available regular media file.")
+    if path.suffix.lower() not in MEDIA_EXTENSIONS:
+        raise ValueError("That file type is not supported for audio/video sharing.")
+    size = path.stat().st_size
+    if size <= 0 or size > MAX_MEDIA_BYTES:
+        raise ValueError("The media file is empty or larger than the 8 GB sharing limit.")
+    return "file", str(path)
+
+
+def post_json(url: str, payload: dict[str, Any], token: str = "", timeout: float = 1.5) -> dict[str, Any]:
+    headers = {"Content-Type": "application/json", "User-Agent": "A16EEN-Audio-Sync/" + APP_VERSION}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    request = urllib.request.Request(
+        url, data=json.dumps(payload, separators=(",", ":")).encode("utf-8"),
+        headers=headers, method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read(MAX_JSON_BYTES + 1)
+    except (OSError, urllib.error.URLError, TimeoutError) as error:
+        raise RuntimeError("Could not reach the A16EEN device: " + str(error))
+    if len(raw) > MAX_JSON_BYTES:
+        raise RuntimeError("The remote device returned an oversized response.")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise RuntimeError("The remote device returned invalid JSON.")
+    if not isinstance(data, dict):
+        raise RuntimeError("The remote device returned an invalid response.")
+    return data
+
+
+def get_json(url: str, token: str = "", timeout: float = 1.2) -> dict[str, Any]:
+    headers = {"User-Agent": "A16EEN-Audio-Sync/" + APP_VERSION}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    request = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read(MAX_JSON_BYTES + 1)
+    except (OSError, urllib.error.URLError, TimeoutError):
+        raise RuntimeError("Device is offline or not responding.")
+    if len(raw) > MAX_JSON_BYTES:
+        raise RuntimeError("The remote device returned an oversized response.")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise RuntimeError("The remote device returned invalid JSON.")
+    if not isinstance(data, dict):
+        raise RuntimeError("The remote device returned an invalid response.")
+    return data
+
+
+def device_info(port: int = HTTP_PORT) -> dict[str, Any]:
+    state = read_state()
+    return {
+        "id": state["device_id"],
+        "name": state["device_name"],
+        "port": int(port),
+        "version": APP_VERSION,
+        "kind": "a16een-audio-sync",
+    }
+
+
+def discover_devices(timeout: float = 1.3) -> list[dict[str, Any]]:
+    """Find A16EEN Audio Sync services through LAN broadcast and multicast."""
+    found: dict[str, dict[str, Any]] = {}
+    client = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        client.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        client.bind(("", 0))
+        client.settimeout(0.15)
+        packet = DISCOVERY_MAGIC + b"\n"
+        for address in (("255.255.255.255", DISCOVERY_PORT), ("239.255.83.16", DISCOVERY_PORT)):
+            try:
+                client.sendto(packet, address)
+            except OSError:
+                pass
+        deadline = time.monotonic() + max(0.2, min(float(timeout), 3.0))
+        own_id = read_state()["device_id"]
+        while time.monotonic() < deadline:
+            try:
+                raw, address = client.recvfrom(4096)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if not safe_peer_ip(address[0]):
+                continue
+            try:
+                item = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                continue
+            if not isinstance(item, dict) or item.get("kind") != "a16een-audio-sync":
+                continue
+            if item.get("id") == own_id:
+                continue
+            try:
+                port = int(item.get("port", 0))
+            except (TypeError, ValueError):
+                continue
+            if not 1024 <= port <= 65535:
+                continue
+            item["ip"] = address[0]
+            item["port"] = port
+            found[str(item.get("id"))] = item
+    finally:
+        client.close()
+
+    state = read_state()
+    paired = {str(peer.get("id")) for peer in state["peers"]}
+    return [
+        dict(item, paired=item["id"] in paired)
+        for item in sorted(found.values(), key=lambda value: str(value.get("name", "")).casefold())
+    ]
+
+
+def paired_peer(data: dict[str, Any], peer_id: str) -> dict[str, Any] | None:
+    return next((peer for peer in data["peers"] if str(peer.get("id")) == str(peer_id)), None)
+
+
+def peer_by_token(data: dict[str, Any], token: str) -> dict[str, Any] | None:
+    if not token:
+        return None
+    for peer in data["peers"]:
+        candidate = str(peer.get("token") or "")
+        if candidate and hmac.compare_digest(candidate, token):
+            return peer
+    return None
+
+
+def request_pair(device_id: str, ip: str, port: int) -> dict[str, Any]:
+    if not safe_peer_ip(ip) or not 1024 <= int(port) <= 65535:
+        raise ValueError("That device is not on a private local network.")
+    data = read_state()
+    if paired_peer(data, device_id):
+        return {"ok": True, "message": "This device is already paired."}
+    request_id = uuid.uuid4().hex
+    request_key = secrets.token_urlsafe(32)
+    outgoing = {
+        "id": request_id, "peer_id": str(device_id), "peer_name": "A16EEN device",
+        "ip": str(ip), "port": int(port), "request_key": request_key,
+        "created_at": time.time(),
+    }
+    data["outgoing"] = [item for item in data["outgoing"] if item.get("peer_id") != str(device_id)]
+    data["outgoing"].append(outgoing)
+    save_state(data)
+    try:
+        result = post_json(
+            "http://" + str(ip) + ":" + str(int(port)) + "/v1/pair/request",
+            {
+                "request_id": request_id,
+                "request_key": request_key,
+                "sender_id": data["device_id"],
+                "sender_name": data["device_name"],
+                "sender_port": server_port(),
+            },
+        )
+    except Exception:
+        data = read_state()
+        data["outgoing"] = [item for item in data["outgoing"] if item.get("id") != request_id]
+        save_state(data)
+        raise
+    if not result.get("ok"):
+        raise RuntimeError(str(result.get("error") or "The pairing request was not accepted."))
+    return {"ok": True, "request_id": request_id, "message": "Request sent. Waiting for approval."}
+
+
+def handle_pair_request(payload: dict[str, Any], remote_ip: str) -> dict[str, Any]:
+    if not safe_peer_ip(remote_ip):
+        raise ValueError("Pairing is only available to devices on a private local network.")
+    request_id = str(payload.get("request_id") or "")
+    request_key = str(payload.get("request_key") or "")
+    sender_id = str(payload.get("sender_id") or "")
+    sender_name = str(payload.get("sender_name") or "A16EEN device")[:64]
+    try:
+        sender_port = int(payload.get("sender_port", 0))
+    except (TypeError, ValueError):
+        sender_port = 0
+    if not re.fullmatch(r"[a-f0-9]{32}", request_id) or len(request_key) < 32:
+        raise ValueError("The pairing request is invalid.")
+    if not re.fullmatch(r"[a-f0-9]{32}", sender_id) or sender_id == read_state()["device_id"]:
+        raise ValueError("The pairing device identity is invalid.")
+    if not 1024 <= sender_port <= 65535:
+        raise ValueError("The pairing callback port is invalid.")
+
+    with _STATE_LOCK:
+        state = read_state()
+        clean_expired_requests(state)
+        if paired_peer(state, sender_id):
+            return {"ok": True, "paired": True, "message": "These devices are already paired."}
+        existing = next((item for item in state["incoming"] if item.get("id") == request_id), None)
+        if existing:
+            return {"ok": True, "pending": True}
+        state["incoming"].append({
+            "id": request_id,
+            "sender_id": sender_id,
+            "sender_name": sender_name,
+            "ip": remote_ip,
+            "port": sender_port,
+            "request_key": request_key,
+            "created_at": time.time(),
+        })
+        save_state(state)
+    return {"ok": True, "pending": True, "message": "Waiting for this device to approve the request."}
+
+
+def handle_pair_complete(payload: dict[str, Any], remote_ip: str) -> dict[str, Any]:
+    request_id = str(payload.get("request_id") or "")
+    request_key = str(payload.get("request_key") or "")
+    token = str(payload.get("token") or "")
+    peer_id = str(payload.get("peer_id") or "")
+    peer_name = str(payload.get("peer_name") or "A16EEN device")[:64]
+    try:
+        peer_port = int(payload.get("peer_port", 0))
+    except (TypeError, ValueError):
+        peer_port = 0
+    if not safe_peer_ip(remote_ip) or not re.fullmatch(r"[a-f0-9]{32}", peer_id):
+        raise ValueError("The pairing confirmation is invalid.")
+    if len(token) < 40 or not 1024 <= peer_port <= 65535:
+        raise ValueError("The pairing confirmation is incomplete.")
+
+    with _STATE_LOCK:
+        state = read_state()
+        request = next((item for item in state["outgoing"] if item.get("id") == request_id), None)
+        if not request or not hmac.compare_digest(str(request.get("request_key") or ""), request_key):
+            raise ValueError("The pairing request expired or does not match.")
+        state["peers"] = [peer for peer in state["peers"] if peer.get("id") != peer_id]
+        state["peers"].append({
+            "id": peer_id, "name": peer_name, "ip": remote_ip, "port": peer_port,
+            "token": token, "role": "controller", "receiver_id": peer_id,
+            "added_at": time.time(), "volume": 100,
+        })
+        state["outgoing"] = [item for item in state["outgoing"] if item.get("id") != request_id]
+        save_state(state)
+    return {"ok": True}
+
+
+def accept_pairing(request_id: str) -> dict[str, Any]:
+    with _STATE_LOCK:
+        state = read_state()
+        clean_expired_requests(state)
+        pending = next((item for item in state["incoming"] if item.get("id") == request_id), None)
+        if not pending:
+            save_state(state)
+            raise ValueError("That pairing request expired.")
+        token = secrets.token_urlsafe(36)
+        remote_ip = str(pending["ip"])
+        remote_port = int(pending["port"])
+        info = device_info(server_port())
+        callback = post_json(
+            "http://" + remote_ip + ":" + str(remote_port) + "/v1/pair/complete",
+            {
+                "request_id": request_id,
+                "request_key": pending["request_key"],
+                "token": token,
+                "peer_id": info["id"],
+                "peer_name": info["name"],
+                "peer_port": info["port"],
+            },
+        )
+        if not callback.get("ok"):
+            raise RuntimeError(str(callback.get("error") or "The other device did not receive the pairing approval."))
+        state = read_state()
+        state["peers"] = [peer for peer in state["peers"] if peer.get("id") != pending["sender_id"]]
+        state["peers"].append({
+            "id": pending["sender_id"],
+            "name": pending["sender_name"],
+            "ip": remote_ip,
+            "port": remote_port,
+            "token": token,
+            "role": "receiver",
+            "controller_id": pending["sender_id"],
+            "added_at": time.time(),
+            "volume": get_system_volume(),
+        })
+        state["incoming"] = [item for item in state["incoming"] if item.get("id") != request_id]
+        save_state(state)
+    return {"ok": True, "message": "Device paired. It can now sync media and control this device's volume."}
+
+
+def reject_pairing(request_id: str) -> dict[str, Any]:
+    with _STATE_LOCK:
+        state = read_state()
+        old_count = len(state["incoming"])
+        state["incoming"] = [item for item in state["incoming"] if item.get("id") != request_id]
+        save_state(state)
+    if old_count == len(state["incoming"]):
+        return {"ok": False, "error": "That request is no longer available."}
+    return {"ok": True, "message": "Request declined."}
+
+
+def forget_peer(peer_id: str) -> dict[str, Any]:
+    with _STATE_LOCK:
+        state = read_state()
+        peer = paired_peer(state, peer_id)
+        if not peer:
+            raise ValueError("That device is not paired.")
+        try:
+            post_json(
+                "http://" + str(peer["ip"]) + ":" + str(peer["port"]) + "/v1/forget",
+                {"peer_id": state["device_id"]},
+                token=str(peer["token"]),
+                timeout=0.8,
+            )
+        except Exception:
+            pass
+        state["peers"] = [item for item in state["peers"] if item.get("id") != peer_id]
+        save_state(state)
+    return {"ok": True}
+
+
+def _wpctl_volume() -> int | None:
+    if shutil.which("wpctl"):
+        try:
+            result = subprocess.run(
+                ["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"],
+                capture_output=True, text=True, timeout=1.2, check=False,
+            )
+            match = re.search(r"Volume:\s*([0-9.]+)", result.stdout or "")
+            if result.returncode == 0 and match:
+                return max(0, min(100, round(float(match.group(1)) * 100)))
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            pass
+    if shutil.which("pactl"):
+        try:
+            result = subprocess.run(
+                ["pactl", "get-sink-volume", "@DEFAULT_SINK@"],
+                capture_output=True, text=True, timeout=1.2, check=False,
+            )
+            match = re.search(r"(\d+)%", result.stdout or "")
+            if result.returncode == 0 and match:
+                return max(0, min(100, int(match.group(1))))
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            pass
+    return None
+
+
+def get_system_volume() -> int:
+    return _wpctl_volume() if _wpctl_volume() is not None else 100
+
+
+def set_system_volume(percent: Any) -> dict[str, Any]:
+    try:
+        volume = max(0, min(100, int(round(float(percent)))))
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("Volume must be between 0 and 100.")
+    ratio = f"{volume / 100:.2f}"
+    if shutil.which("wpctl"):
+        result = subprocess.run(
+            ["wpctl", "set-volume", "--limit", "1.0", "@DEFAULT_AUDIO_SINK@", ratio],
+            capture_output=True, text=True, timeout=2.0, check=False,
+        )
+    elif shutil.which("pactl"):
+        result = subprocess.run(
+            ["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{volume}%"],
+            capture_output=True, text=True, timeout=2.0, check=False,
+        )
+    else:
+        raise RuntimeError("PipeWire volume control is not available on this device.")
+    if result.returncode != 0:
+        raise RuntimeError((result.stderr or "Could not change the device's output volume.").strip()[:300])
+    return {"ok": True, "volume": volume}
+
+
+def read_mpv_property(sock_path: Path, property_name: str) -> Any:
+    response = mpv_command(sock_path, ["get_property", property_name], timeout=0.4)
+    if response and response.get("error") == "success":
+        return response.get("data")
+    return None
+
+
+def mpv_command(sock_path: Path, command: list[Any], timeout: float = 0.55) -> dict[str, Any] | None:
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.settimeout(timeout)
+    try:
+        client.connect(str(sock_path))
+        request_id = secrets.randbelow(1_000_000_000) + 1
+        client.sendall((json.dumps({"command": command, "request_id": request_id}) + "\n").encode("utf-8"))
+        pending = bytearray()
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            readable, _, _ = select.select([client], [], [], max(0, deadline - time.monotonic()))
+            if not readable:
+                break
+            chunk = client.recv(8192)
+            if not chunk:
+                break
+            pending.extend(chunk)
+            while b"\n" in pending:
+                line, _, rest = pending.partition(b"\n")
+                pending = bytearray(rest)
+                try:
+                    response = json.loads(line.decode("utf-8", errors="replace"))
+                except json.JSONDecodeError:
+                    continue
+                if response.get("request_id") == request_id:
+                    return response
+        return None
+    except (OSError, socket.timeout):
+        return None
+    finally:
+        client.close()
+
+
+def mpv_status(sock_path: Path) -> dict[str, Any] | None:
+    if not sock_path.exists():
+        return None
+    values: dict[str, Any] = {}
+    for name in ("path", "media-title", "duration", "time-pos", "pause", "eof-reached"):
+        values[name] = read_mpv_property(sock_path, name)
+    if not values.get("path"):
+        return None
+    try:
+        duration = max(0.0, float(values.get("duration") or 0))
+    except (TypeError, ValueError):
+        duration = 0.0
+    try:
+        position = max(0.0, float(values.get("time-pos") or 0))
+    except (TypeError, ValueError):
+        position = 0.0
+    return {
+        "path": str(values["path"]),
+        "title": str(values.get("media-title") or Path(str(values["path"])).name),
+        "duration": duration,
+        "position": position,
+        "paused": bool(values.get("pause", False)),
+        "eof": bool(values.get("eof-reached", False)),
+    }
+
+
+def current_player() -> tuple[Path, dict[str, Any]] | None:
+    for candidate in (EXTERNAL_MPV_SOCKET, MUSIC_PLAYER_SOCKET):
+        status = mpv_status(candidate)
+        if status:
+            return candidate, status
+    return None
+
+
+def start_managed_player(path: str) -> dict[str, Any]:
+    if not shutil.which(MPV_BIN):
+        raise RuntimeError("MPV is not installed.")
+    ensure_dirs()
+    try:
+        SYNC_PLAYER_SOCKET.unlink(missing_ok=True)
+    except OSError:
+        pass
+    player = subprocess.Popen(
+        [
+            MPV_BIN, "--no-terminal", "--idle=yes", "--force-window=no",
+            "--input-ipc-server=" + str(SYNC_PLAYER_SOCKET), "--volume=100",
+        ],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True, close_fds=True,
+    )
+    atomic_write(SYNC_PLAYER_PID, str(player.pid))
+    deadline = time.monotonic() + 6
+    while time.monotonic() < deadline:
+        response = mpv_command(SYNC_PLAYER_SOCKET, ["loadfile", path, "replace"], timeout=0.8)
+        if response and response.get("error") == "success":
+            return {"ok": True, "pid": player.pid}
+        if player.poll() is not None:
+            break
+        time.sleep(0.08)
+    raise RuntimeError("MPV did not become ready to play the selected media.")
+
+
+def stop_managed_player() -> None:
+    mpv_command(SYNC_PLAYER_SOCKET, ["quit"], timeout=0.25)
+    try:
+        SYNC_PLAYER_PID.unlink(missing_ok=True)
+        SYNC_PLAYER_SOCKET.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def start_share(source: str, managed: bool = False) -> dict[str, Any]:
+    if managed:
+        kind, normalized = normalize_media(source)
+        if kind != "file":
+            raise ValueError("Choose a local media file for Open media.")
+        start_managed_player(normalized)
+        player_socket = str(SYNC_PLAYER_SOCKET)
+    else:
+        current = current_player()
+        if not current:
+            raise RuntimeError("No active MPV playback was found. Choose Open media to start a shared player.")
+        player_socket, info = current
+        kind, normalized = normalize_media(info["path"])
+        source = normalized
+
+    with _STATE_LOCK:
+        state = read_state()
+        session = {
+            "id": uuid.uuid4().hex,
+            "revision": 1,
+            "active": True,
+            "mode": "managed" if managed else "external",
+            "player_socket": str(player_socket),
+            "source_type": kind,
+            "source": normalized,
+            "title": Path(normalized).name if kind == "file" else str(info.get("title") if not managed else normalized),
+            "started_at": time.time(),
+        }
+        if not managed:
+            session["title"] = str(info.get("title") or session["title"])
+        state["session"] = session
+        save_state(state)
+    return {"ok": True, "session": {"id": session["id"], "title": session["title"], "source_type": kind}}
+
+
+def stop_share() -> dict[str, Any]:
+    with _STATE_LOCK:
+        state = read_state()
+        session = state.get("session")
+        if not session:
+            return {"ok": True, "message": "No shared session is active."}
+        if session.get("mode") == "managed":
+            stop_managed_player()
+        state["session"] = None
+        save_state(state)
+    return {"ok": True, "message": "Sharing stopped."}
+
+
+def local_session_state(peer: dict[str, Any] | None = None) -> dict[str, Any]:
+    state = read_state()
+    session = state.get("session")
+    if not isinstance(session, dict) or not session.get("active"):
+        return {"active": False, "host_id": state["device_id"], "server_time": time.time()}
+    sock_path = Path(str(session.get("player_socket") or ""))
+    status = mpv_status(sock_path)
+    if not status:
+        return {"active": False, "host_id": state["device_id"], "server_time": time.time()}
+    try:
+        kind, source = normalize_media(status["path"])
+    except (OSError, ValueError, RuntimeError):
+        return {"active": False, "host_id": state["device_id"], "server_time": time.time()}
+    if source != session.get("source") or kind != session.get("source_type"):
+        session["source"] = source
+        session["source_type"] = kind
+        session["title"] = status["title"]
+        session["revision"] = int(session.get("revision", 1)) + 1
+        state["session"] = session
+        save_state(state)
+
+    payload = {
+        "active": True,
+        "session_id": str(session["id"]),
+        "revision": int(session.get("revision", 1)),
+        "host_id": state["device_id"],
+        "host_name": state["device_name"],
+        "title": str(status["title"] or session.get("title") or "Shared media"),
+        "source_type": kind,
+        "position": float(status["position"]),
+        "duration": float(status["duration"]),
+        "paused": bool(status["paused"]),
+        "server_time": time.time(),
+    }
+    if kind == "url":
+        payload["media_url"] = source
+    elif peer:
+        token = str(peer.get("token") or "")
+        peer_ip = str(peer.get("ip") or "")
+        port = server_port()
+        payload["media_url"] = (
+            "http://" + peer_ip_for_server() + ":" + str(port)
+            + "/v1/media/" + str(session["id"])
+            + "?token=" + urllib.parse.quote(token, safe="")
+        )
+        # peer_ip_for_server is replaced with the address used to connect for
+        # public LAN interfaces when a request-specific Host header is supplied.
+        payload["media_url"] = (
+            "http://" + urllib.parse.quote(peer_ip_for_server(), safe="") + ":" + str(port)
+            + "/v1/media/" + str(session["id"])
+            + "?token=" + urllib.parse.quote(token, safe="")
+        )
+    return payload
+
+
+def peer_ip_for_server() -> str:
+    """Pick a private interface address so followers can fetch media from this device."""
+    try:
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        probe.connect(("192.0.2.1", 9))
+        address = probe.getsockname()[0]
+        probe.close()
+        if safe_peer_ip(address):
+            return address
+    except OSError:
+        pass
+    try:
+        return socket.gethostbyname(socket.gethostname())
+    except OSError:
+        return "127.0.0.1"
+
+
+def remote_session(peer: dict[str, Any]) -> tuple[dict[str, Any] | None, float]:
+    start = time.time()
+    result = get_json(
+        "http://" + str(peer["ip"]) + ":" + str(peer["port"]) + "/v1/state",
+        token=str(peer["token"]),
+    )
+    end = time.time()
+    if not result.get("ok"):
+        return None, 0.0
+    session = result.get("session")
+    if not isinstance(session, dict) or not session.get("active"):
+        return None, 0.0
+    host_time = float(session.get("server_time", end))
+    offset = ((start + end) / 2.0) - host_time
+    return session, offset
+
+
+def start_follower_player(media_url: str) -> None:
+    if not shutil.which(MPV_BIN):
+        raise RuntimeError("MPV is not installed on this device.")
+    ensure_dirs()
+    try:
+        SYNC_PLAYER_SOCKET.unlink(missing_ok=True)
+    except OSError:
+        pass
+    process = subprocess.Popen(
+        [
+            MPV_BIN, "--no-terminal", "--idle=yes", "--force-window=no",
+            "--input-ipc-server=" + str(SYNC_PLAYER_SOCKET), "--volume=100",
+        ],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True, close_fds=True,
+    )
+    atomic_write(SYNC_PLAYER_PID, str(process.pid))
+    deadline = time.monotonic() + 6
+    while time.monotonic() < deadline:
+        response = mpv_command(SYNC_PLAYER_SOCKET, ["loadfile", media_url, "replace"], timeout=0.8)
+        if response and response.get("error") == "success":
+            return
+        if process.poll() is not None:
+            break
+        time.sleep(0.08)
+    raise RuntimeError("MPV did not start the synchronized media stream.")
+
+
+def apply_follower_state(peer: dict[str, Any], remote: dict[str, Any], offset: float) -> None:
+    session_id = str(remote.get("session_id") or "")
+    media_url = str(remote.get("media_url") or "")
+    if not session_id or not media_url:
+        return
+    with _FOLLOWER_LOCK:
+        changed = (
+            _FOLLOWER.get("session_id") != session_id
+            or _FOLLOWER.get("media_url") != media_url
+            or _FOLLOWER.get("host_id") != peer.get("id")
+        )
+        if changed:
+            if SYNC_PLAYER_SOCKET.exists():
+                stop_managed_player()
+            start_follower_player(media_url)
+            _FOLLOWER.update({
+                "session_id": session_id,
+                "media_url": media_url,
+                "host_id": peer.get("id"),
+                "host_name": peer.get("name"),
+                "title": remote.get("title", "Shared media"),
+                "error": "",
+            })
+        status = mpv_status(SYNC_PLAYER_SOCKET)
+        if not status:
+            return
+        target = max(0.0, float(remote.get("position", 0)))
+        if not remote.get("paused"):
+            target += max(0.0, time.time() - offset - float(remote.get("server_time", time.time())))
+        if abs(float(status.get("position", 0)) - target) > 0.45:
+            mpv_command(SYNC_PLAYER_SOCKET, ["seek", target, "absolute+exact"], timeout=0.35)
+        if bool(status.get("paused")) != bool(remote.get("paused")):
+            mpv_command(SYNC_PLAYER_SOCKET, ["set_property", "pause", bool(remote.get("paused"))], timeout=0.35)
+        _FOLLOWER["position"] = target
+        _FOLLOWER["paused"] = bool(remote.get("paused"))
+        _FOLLOWER["updated_at"] = time.time()
+
+
+def follower_loop() -> None:
+    while not _STOP.is_set():
+        try:
+            state = read_state()
+            hosts = [peer for peer in state["peers"] if peer.get("role") == "receiver"]
+            remote_found = None
+            remote_peer = None
+            for peer in hosts:
+                try:
+                    session, offset = remote_session(peer)
+                    if session:
+                        remote_found = (session, offset)
+                        remote_peer = peer
+                        break
+                except Exception:
+                    continue
+            if remote_found and remote_peer:
+                apply_follower_state(remote_peer, remote_found[0], remote_found[1])
+            else:
+                with _FOLLOWER_LOCK:
+                    if _FOLLOWER.get("session_id"):
+                        stop_managed_player()
+                        _FOLLOWER.update({"session_id": "", "media_url": "", "host_id": "", "error": ""})
+        except Exception as error:
+            with _FOLLOWER_LOCK:
+                _FOLLOWER["error"] = str(error)[:250]
+        _STOP.wait(0.45)
+
+
+def remote_volume(peer: dict[str, Any]) -> int | None:
+    try:
+        result = get_json(
+            "http://" + str(peer["ip"]) + ":" + str(peer["port"]) + "/v1/volume",
+            token=str(peer["token"]), timeout=0.7,
+        )
+        return max(0, min(100, int(result.get("volume", 100)))) if result.get("ok") else None
+    except Exception:
+        return None
+
+
+def set_remote_volume(peer_id: str, value: Any) -> dict[str, Any]:
+    try:
+        volume = max(0, min(100, int(round(float(value)))))
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("Volume must be between 0 and 100.")
+    state = read_state()
+    peer = paired_peer(state, peer_id)
+    if not peer:
+        raise ValueError("That device is not paired.")
+    if peer.get("role") != "controller":
+        raise ValueError("This device has not granted volume control to you.")
+    result = post_json(
+        "http://" + str(peer["ip"]) + ":" + str(peer["port"]) + "/v1/volume",
+        {"volume": volume, "controller_id": state["device_id"]},
+        token=str(peer["token"]),
+    )
+    if not result.get("ok"):
+        raise RuntimeError(str(result.get("error") or "The device rejected the volume change."))
+    return {"ok": True, "volume": volume}
+
+
+def list_peers() -> list[dict[str, Any]]:
+    state = read_state()
+    output = []
+    for peer in state["peers"]:
+        volume = remote_volume(peer)
+        output.append({
+            "id": peer.get("id"),
+            "name": peer.get("name") or "A16EEN device",
+            "ip": peer.get("ip"),
+            "role": peer.get("role"),
+            "online": volume is not None,
+            "volume": volume if volume is not None else int(peer.get("volume", 100)),
+        })
+    return output
+
+
+def open_media_picker() -> dict[str, Any]:
+    if not shutil.which("zenity"):
+        raise RuntimeError("A file picker is not available. Choose media from a terminal with a16 audio-sync share FILE.")
+    result = subprocess.run(
+        [
+            "zenity", "--file-selection", "--title=Share audio or video",
+            "--file-filter=Media | *.mp3 *.flac *.ogg *.opus *.m4a *.wav *.aac *.mp4 *.mkv *.webm *.mov *.avi *.m4v *.ogv",
+        ],
+        capture_output=True, text=True, timeout=300, check=False,
+    )
+    if result.returncode != 0 or not result.stdout.strip():
+        return {"ok": False, "cancelled": True}
+    kind, source = normalize_media(result.stdout.strip())
+    if kind != "file":
+        raise ValueError("Choose a local file for shared playback.")
+    return {"ok": True, "path": source, "title": Path(source).name}
+
+
+class AudioSyncHTTPServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+class AudioSyncHandler(http.server.BaseHTTPRequestHandler):
+    server_version = "A16EEN-Audio-Sync/" + APP_VERSION
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+    def send_json(self, status: int, payload: dict[str, Any]) -> None:
+        raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def read_body(self) -> dict[str, Any]:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            raise ValueError("Invalid request size.")
+        if length < 0 or length > MAX_JSON_BYTES:
+            raise ValueError("Request body is too large.")
+        raw = self.rfile.read(length)
+        try:
+            value = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise ValueError("Invalid JSON request.")
+        if not isinstance(value, dict):
+            raise ValueError("Expected a JSON object.")
+        return value
+
+    def bearer(self) -> str:
+        value = str(self.headers.get("Authorization") or "")
+        prefix = "Bearer "
+        return value[len(prefix):].strip() if value.startswith(prefix) else ""
+
+    def authenticated_peer(self) -> dict[str, Any] | None:
+        return peer_by_token(read_state(), self.bearer())
+
+    def do_GET(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/v1/info":
+            self.send_json(200, {"ok": True, "device": device_info(self.server.server_port)})
+            return
+        if parsed.path == "/v1/state":
+            peer = self.authenticated_peer()
+            if not peer or peer.get("role") != "controller":
+                self.send_json(403, {"ok": False, "error": "Pairing permission is required."})
+                return
+            self.send_json(200, {"ok": True, "session": local_session_state(peer)})
+            return
+        if parsed.path == "/v1/volume":
+            peer = self.authenticated_peer()
+            if not peer:
+                self.send_json(403, {"ok": False, "error": "Pairing permission is required."})
+                return
+            volume = _wpctl_volume()
+            self.send_json(200, {"ok": volume is not None, "volume": volume if volume is not None else 100})
+            return
+        if parsed.path.startswith("/v1/media/"):
+            query = urllib.parse.parse_qs(parsed.query)
+            token = str((query.get("token") or [""])[0])
+            peer = peer_by_token(read_state(), token)
+            if not peer or peer.get("role") != "controller":
+                self.send_error(403)
+                return
+            session = read_state().get("session")
+            session_id = parsed.path.rsplit("/", 1)[-1]
+            if not isinstance(session, dict) or session.get("id") != session_id or session.get("source_type") != "file":
+                self.send_error(404)
+                return
+            self.serve_media_file(Path(str(session.get("source") or "")))
+            return
+        self.send_error(404)
+
+    def serve_media_file(self, path: Path) -> None:
+        try:
+            resolved = path.resolve(strict=True)
+            if not resolved.is_file():
+                raise OSError("not a regular file")
+            size = resolved.stat().st_size
+            if size <= 0 or size > MAX_MEDIA_BYTES:
+                raise OSError("unsupported media size")
+        except OSError:
+            self.send_error(404)
+            return
+        start, end, partial = 0, size - 1, False
+        range_header = str(self.headers.get("Range") or "")
+        if range_header:
+            match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
+            if not match:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            first, last = match.groups()
+            if first:
+                start = int(first)
+                end = min(size - 1, int(last)) if last else size - 1
+            elif last:
+                suffix = int(last)
+                start = max(0, size - suffix)
+            else:
+                start = size
+            if start >= size or end < start:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            partial = True
+        length = end - start + 1
+        content_type = mimetypes.guess_type(str(resolved))[0] or "application/octet-stream"
+        self.send_response(206 if partial else 200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(length))
+        self.send_header("Cache-Control", "no-store")
+        if partial:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.end_headers()
+        if self.command == "HEAD":
+            return
+        try:
+            with resolved.open("rb") as handle:
+                handle.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = handle.read(min(64 * 1024, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+
+    def do_POST(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        try:
+            payload = self.read_body()
+            if parsed.path == "/v1/pair/request":
+                result = handle_pair_request(payload, self.client_address[0])
+                self.send_json(200, result)
+                return
+            if parsed.path == "/v1/pair/complete":
+                result = handle_pair_complete(payload, self.client_address[0])
+                self.send_json(200, result)
+                return
+            if parsed.path == "/v1/volume":
+                peer = self.authenticated_peer()
+                state = read_state()
+                if (
+                    not peer
+                    or peer.get("role") != "receiver"
+                    or str(peer.get("controller_id")) != str(payload.get("controller_id") or peer.get("id"))
+                    or str(peer.get("id")) != str(payload.get("controller_id") or "")
+                ):
+                    self.send_json(403, {"ok": False, "error": "This device has not granted volume control."})
+                    return
+                result = set_system_volume(payload.get("volume"))
+                self.send_json(200, result)
+                return
+            if parsed.path == "/v1/forget":
+                peer = self.authenticated_peer()
+                peer_id = str(payload.get("peer_id") or "")
+                if not peer or str(peer.get("id")) != peer_id:
+                    self.send_json(403, {"ok": False, "error": "The paired device did not match."})
+                    return
+                state = read_state()
+                state["peers"] = [item for item in state["peers"] if item.get("id") != peer_id]
+                save_state(state)
+                self.send_json(200, {"ok": True})
+                return
+            self.send_error(404)
+        except (ValueError, RuntimeError, OSError) as error:
+            self.send_json(400, {"ok": False, "error": str(error)[:300]})
+
+
+def server_port() -> int:
+    if _HTTP_SERVER is not None:
+        return int(_HTTP_SERVER.server_port)
+    return HTTP_PORT
+
+
+def discovery_loop(port_provider) -> None:
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        udp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            udp.bind(("", DISCOVERY_PORT))
+        except OSError:
+            return
+        try:
+            group = socket.inet_aton("239.255.83.16") + socket.inet_aton("0.0.0.0")
+            udp.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, group)
+        except OSError:
+            pass
+        udp.settimeout(0.6)
+        while not _STOP.is_set():
+            try:
+                raw, address = udp.recvfrom(2048)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if not raw.startswith(DISCOVERY_MAGIC) or not safe_peer_ip(address[0]):
+                continue
+            response = device_info(port_provider())
+            try:
+                udp.sendto(json.dumps(response, separators=(",", ":")).encode("utf-8"), address)
+            except OSError:
+                pass
+    finally:
+        udp.close()
+
+
+def daemon_main() -> None:
+    global _HTTP_SERVER
+    ensure_dirs()
+    _STOP.clear()
+    try:
+        server = AudioSyncHTTPServer(("0.0.0.0", HTTP_PORT), AudioSyncHandler)
+    except OSError as error:
+        raise RuntimeError("A16EEN Audio Sync could not bind its LAN port " + str(HTTP_PORT) + ": " + str(error))
+    _HTTP_SERVER = server
+    udp_thread = threading.Thread(target=discovery_loop, args=(server_port,), daemon=True)
+    follower_thread = threading.Thread(target=follower_loop, daemon=True)
+    udp_thread.start()
+    follower_thread.start()
+
+    def stop_service(signum=None, frame=None):
+        _STOP.set()
+        if _HTTP_SERVER:
+            threading.Thread(target=_HTTP_SERVER.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, stop_service)
+    signal.signal(signal.SIGINT, stop_service)
+    print("A16EEN Audio Sync listening on LAN port " + str(server.server_port), flush=True)
+    try:
+        server.serve_forever(poll_interval=0.5)
+    finally:
+        _STOP.set()
+        server.server_close()
+        _HTTP_SERVER = None
+        stop_managed_player()
+
+
+def cli_status() -> dict[str, Any]:
+    state = read_state()
+    session = local_session_state(None) if state.get("session") else {"active": False}
+    with _FOLLOWER_LOCK:
+        following = dict(_FOLLOWER)
+    return {
+        "ok": True,
+        "device": device_info(server_port()),
+        "session": session if session.get("active") else {"active": False},
+        "following": following if following.get("session_id") else None,
+        "peers": list_peers(),
+        "pending": len(state["incoming"]),
+    }
+
+
+def transport(action: str) -> dict[str, Any]:
+    state = read_state()
+    session = state.get("session")
+    if not isinstance(session, dict):
+        raise ValueError("There is no shared session on this device.")
+    sock_path = Path(str(session.get("player_socket") or ""))
+    if action == "pause":
+        command = ["set_property", "pause", True]
+    elif action == "resume":
+        command = ["set_property", "pause", False]
+    elif action == "toggle":
+        status = mpv_status(sock_path)
+        command = ["set_property", "pause", not bool(status.get("paused", False))] if status else ["set_property", "pause", False]
+    elif action == "stop":
+        return stop_share()
+    else:
+        raise ValueError("Choose pause, resume, toggle, or stop.")
+    result = mpv_command(sock_path, command, timeout=0.6)
+    if not result or result.get("error") != "success":
+        raise RuntimeError("The shared MPV player is not responding.")
+    return {"ok": True}
+
+
+def main(argv: list[str]) -> None:
+    args = list(argv)
+    action = args.pop(0) if args else "status"
+
+    if action in ("help", "-h", "--help"):
+        print("A16EEN Audio Sync\n\n"
+              "Usage:\n"
+              "  a16een-audio-sync daemon\n"
+              "  a16een-audio-sync status|discover|pending|peers\n"
+              "  a16een-audio-sync request ID IP PORT\n"
+              "  a16een-audio-sync accept|reject REQUEST_ID\n"
+              "  a16een-audio-sync share-current|share FILE|pick|stop\n"
+              "  a16een-audio-sync pause|resume|toggle\n"
+              "  a16een-audio-sync volume DEVICE_ID 0-100\n"
+              "  a16een-audio-sync forget DEVICE_ID")
+        return
+    if action == "daemon":
+        daemon_main()
+        return
+    if action == "status":
+        emit(cli_status())
+    if action == "discover":
+        devices = discover_devices()
+        emit({"ok": True, "devices": devices})
+    if action == "pending":
+        data = read_state()
+        clean_expired_requests(data)
+        save_state(data)
+        emit({"ok": True, "requests": [
+            {"id": item["id"], "name": item["sender_name"], "ip": item["ip"]}
+            for item in data["incoming"]
+        ]})
+    if action == "peers":
+        emit({"ok": True, "peers": list_peers()})
+    if action == "request":
+        if len(args) != 3:
+            raise ValueError("Choose a discovered device to request.")
+        emit(request_pair(args[0], args[1], int(args[2])))
+    if action == "accept":
+        if len(args) != 1:
+            raise ValueError("A pairing request ID is required.")
+        emit(accept_pairing(args[0]))
+    if action == "reject":
+        if len(args) != 1:
+            raise ValueError("A pairing request ID is required.")
+        emit(reject_pairing(args[0]))
+    if action == "forget":
+        if len(args) != 1:
+            raise ValueError("A paired device ID is required.")
+        emit(forget_peer(args[0]))
+    if action == "pick":
+        emit(open_media_picker())
+    if action == "share":
+        if len(args) != 1:
+            raise ValueError("Choose a media file.")
+        emit(start_share(args[0], managed=True))
+    if action == "share-current":
+        current = current_player()
+        if not current:
+            raise RuntimeError("No MPV media is playing. Open a media file or use Open media.")
+        emit(start_share(current[1]["path"], managed=False))
+    if action == "stop":
+        emit(stop_share())
+    if action in ("pause", "resume", "toggle"):
+        emit(transport(action))
+    if action == "volume":
+        if len(args) != 2:
+            raise ValueError("Choose a paired device and volume.")
+        emit(set_remote_volume(args[0], args[1]))
+    raise ValueError("Unknown Audio Sync action.")
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
+        emit({"ok": False, "error": str(error)[:400]}, 1)

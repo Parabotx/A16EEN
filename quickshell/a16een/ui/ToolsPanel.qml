@@ -86,15 +86,16 @@ PanelWindow {
     )
     readonly property int popupWidth: root.page === "ai" ? Math.min(430, root.screenWidth - 16)
         : (root.page === "reflection" ? Math.min(410, root.screenWidth - 16)
-        : ((root.page === "data-meter" || root.page === "screen-time") ? 360 : 322))
+        : ((root.page === "audio-sync" || root.page === "data-meter" || root.page === "screen-time") ? 370 : 322))
     readonly property int popupHeight: root.page === "ai" ? 590
         : (root.page === "reflection" ? 610
-        : (root.page === "tools" ? 530
+        : (root.page === "audio-sync" ? 470
+        : (root.page === "tools" ? 620
         : (root.page === "stash" ? 388
         : (root.page === "monitor" ? 310
         : (root.page === "calculator" ? 420
         : (root.page === "screen-time" ? 420
-        : (root.page === "data-meter" ? 390 : 316)))))))
+        : (root.page === "data-meter" ? 390 : 316))))))))
     property var monitorStats: null
     property string monitorError: ""
     readonly property var monitorMetrics: [
@@ -135,6 +136,7 @@ PanelWindow {
         { id: "screen-time", label: "Screen Time", detail: "Daily active time by app", icon: "lucide-activity.svg" },
         { id: "data-meter", label: "Data Meter", detail: "Daily internet usage and speed", icon: "lucide-activity.svg" },
         { id: "system-controls", label: "System Controls", detail: "Brightness, volume & connectivity", icon: "lucide-sliders-horizontal.svg" },
+        { id: "audio-sync", label: "Audio Sync", detail: "Listen and watch together", icon: "music.svg" },
         { id: "updates", label: "Updates", detail: "A16EEN + system updates", icon: "download.svg" },
         { id: "app-locker", label: "App Locker", detail: "Password-gated app launches", icon: "lock.svg" },
         { id: "sessions", label: "Session Snapshots", detail: "Restore your open apps", icon: "layers.svg" },
@@ -598,7 +600,9 @@ PanelWindow {
                             width: 16
                             height: 16
                             visible: root.page !== "ai"
-                            iconPath: Qt.resolvedUrl(root.page === "stash"
+                            iconPath: Qt.resolvedUrl(root.page === "audio-sync"
+                                ? "../assets/icons/music.svg"
+                                : (root.page === "stash"
                                 ? "../assets/icons/lucide-archive.svg"
                                 : (root.page === "reflection"
                                     ? "../assets/icons/book-open.svg"
@@ -614,7 +618,7 @@ PanelWindow {
                                                         ? "../assets/icons/layers.svg"
                                                         : ((root.page === "data-meter" || root.page === "screen-time")
                                                             ? "../assets/icons/lucide-activity.svg"
-                                                            : "../assets/icons/lucide-toolbox.svg"))))))))
+                                                            : "../assets/icons/lucide-toolbox.svg")))))))))
                             iconColor: activePopupCardStyle.iconColor
                         }
 
@@ -661,7 +665,8 @@ PanelWindow {
 
                         Text {
                             width: parent.width
-                            text: root.page === "stash" ? "NEST"
+                            text: root.page === "audio-sync" ? "AUDIO SYNC"
+                                : (root.page === "stash" ? "NEST"
                                 : (root.page === "reflection" ? "REFLECTION"
                                 : (root.page === "monitor" ? "SYSTEM MONITOR"
                                 : (root.page === "calculator" ? "CALCULATOR"
@@ -669,7 +674,7 @@ PanelWindow {
                                 : (root.page === "updates" ? "UPDATES"
                                 : (root.page === "app-locker" ? "APP LOCKER"
                                 : (root.page === "sessions" ? "SESSION SNAPSHOTS"
-                                : (root.page === "ai" ? "A16EEN AI" : (root.page === "data-meter" ? "DATA METER" : "QUICK TOOLS")))))))))
+                                : (root.page === "ai" ? "A16EEN AI" : (root.page === "data-meter" ? "DATA METER" : "QUICK TOOLS"))))))))))
                             color: activePopupCardStyle.textColor
                             font.pixelSize: 10
                             font.weight: Font.DemiBold
@@ -679,7 +684,8 @@ PanelWindow {
                         Text {
                             visible: root.page !== "data-meter"
                             width: parent.width
-                            text: root.page === "stash"
+                            text: root.page === "audio-sync" ? "Nearby devices · synchronized media"
+                                : (root.page === "stash"
                                 ? "Your hidden windows, ready to return"
                                 : (root.page === "reflection" ? "A private place to learn from each day"
                                 : (root.page === "monitor" ? "Live usage while this card is open"
@@ -688,7 +694,7 @@ PanelWindow {
                                 : (root.page === "updates" ? "Daily checks for A16EEN and Arch packages"
                                 : (root.page === "app-locker" ? "Password gate for selected app launches"
                                 : (root.page === "sessions" ? "Restore an earlier app workspace"
-                                : (root.page === "ai" ? "Gemini-powered desktop operator" : "Useful actions, one click away"))))))))
+                                : (root.page === "ai" ? "Gemini-powered desktop operator" : "Useful actions, one click away")))))))))
                             color: activePopupCardStyle.mutedTextColor
                             font.pixelSize: 8
                             elide: Text.ElideRight
@@ -1623,6 +1629,25 @@ PanelWindow {
                     onLoaded: {
                         if (item)
                             item.palette = activePopupCardStyle
+                    }
+                }
+
+                Loader {
+                    id: audioSyncPageLoader
+                    active: root.page === "audio-sync"
+                    visible: root.page === "audio-sync"
+                    width: parent.width
+                    height: root.page === "audio-sync" ? Math.max(300, parent.height - 54) : 0
+                    source: Qt.resolvedUrl("AudioSyncPage.qml")
+                    onLoaded: {
+                        if (item) {
+                            item.palette = activePopupCardStyle
+                            item.active = true
+                        }
+                    }
+                    onActiveChanged: {
+                        if (item)
+                            item.active = active
                     }
                 }
 

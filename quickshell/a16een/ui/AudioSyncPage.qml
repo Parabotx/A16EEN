@@ -1,0 +1,635 @@
+import QtQuick
+import Quickshell
+import Quickshell.Io
+
+Item {
+    id: root
+
+    property var palette: null
+    property bool active: false
+    property var peers: []
+    property var devices: []
+    property var localSession: ({})
+    property var following: null
+    property string statusMessage: ""
+    property bool busy: false
+    property int lastDiscoverAt: 0
+
+    readonly property color textColor: root.palette && root.palette.textColor ? root.palette.textColor : "#191919"
+    readonly property color secondaryColor: root.palette && root.palette.secondaryTextColor ? root.palette.secondaryTextColor : "#4B4B4B"
+    readonly property color mutedColor: root.palette && root.palette.mutedTextColor ? root.palette.mutedTextColor : "#808080"
+    readonly property color iconColor: root.palette && root.palette.iconColor ? root.palette.iconColor : "#252525"
+    readonly property color borderColor: root.palette && root.palette.fieldBorderColor ? root.palette.fieldBorderColor : "#DADADA"
+    readonly property color surfaceColor: root.palette && root.palette.fieldColor ? root.palette.fieldColor : "#F7F7F7"
+    readonly property color subtleColor: root.palette && root.palette.subtleSurfaceColor ? root.palette.subtleSurfaceColor : "#F0F0F0"
+    readonly property color hoverColor: root.palette && root.palette.hoverSurfaceColor ? root.palette.hoverSurfaceColor : "#EAEAEA"
+    readonly property color accentColor: root.palette && root.palette.actionColor ? root.palette.actionColor : "#C69A50"
+    readonly property var unpairedDevices: root.devices.filter(device => !device.paired)
+    readonly property string sessionTitle: root.following
+        ? String(root.following.title || root.following.host_name || "Shared media")
+        : (root.localSession && root.localSession.active
+            ? String(root.localSession.title || "Shared media") : "Nothing shared")
+
+    function parseJson(raw, fallback) {
+        try {
+            const data = JSON.parse(String(raw || "{}"))
+            return data && typeof data === "object" ? data : fallback
+        } catch (error) {
+            return fallback
+        }
+    }
+
+    function refreshStatus() {
+        if (!statusProcess.running)
+            statusProcess.running = true
+    }
+
+    function refreshDevices() {
+        if (!discoverProcess.running)
+            discoverProcess.running = true
+    }
+
+    function runAction(args) {
+        if (root.busy || actionProcess.running)
+            return
+        root.busy = true
+        root.statusMessage = ""
+        actionProcess.command = ["a16een-audio-sync"].concat(args)
+        actionProcess.running = true
+    }
+
+    function requestDevice(device) {
+        root.runAction(["request", String(device.id), String(device.ip), String(device.port)])
+    }
+
+    function forgetDevice(peer) {
+        root.runAction(["forget", String(peer.id)])
+    }
+
+    function setPeerVolume(peerId, percent) {
+        root.runAction(["volume", String(peerId), String(Math.max(0, Math.min(100, Math.round(percent))))])
+    }
+
+    function handlePick(raw) {
+        const result = root.parseJson(raw, ({}))
+        if (result.ok && result.path)
+            root.runAction(["share", String(result.path)])
+        else if (result.cancelled)
+            root.statusMessage = ""
+        else
+            root.statusMessage = String(result.error || "Could not open media.")
+    }
+
+    onActiveChanged: {
+        if (root.active) {
+            root.refreshStatus()
+            root.refreshDevices()
+        }
+    }
+
+    Process {
+        id: statusProcess
+        command: ["a16een-audio-sync", "status"]
+        running: false
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const result = root.parseJson(String(text || "{}"), ({}))
+                if (result.ok) {
+                    root.peers = Array.isArray(result.peers) ? result.peers : []
+                    root.localSession = result.session || ({})
+                    root.following = result.following || null
+                }
+            }
+        }
+    }
+
+    Process {
+        id: discoverProcess
+        command: ["a16een-audio-sync", "discover"]
+        running: false
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const result = root.parseJson(String(text || "{}"), ({}))
+                if (result.ok)
+                    root.devices = Array.isArray(result.devices) ? result.devices : []
+                root.lastDiscoverAt = Date.now()
+            }
+        }
+    }
+
+    Process {
+        id: actionProcess
+        command: ["a16een-audio-sync", "status"]
+        running: false
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const result = root.parseJson(String(text || "{}"), ({}))
+                root.busy = false
+                root.statusMessage = String(result.message || result.error || (result.ok ? "Updated" : "Action failed"))
+                Qt.callLater(() => {
+                    root.refreshStatus()
+                    root.refreshDevices()
+                })
+            }
+        }
+        stderr: StdioCollector {
+            onStreamFinished: {
+                const detail = String(text || "").trim()
+                if (detail.length)
+                    root.statusMessage = detail
+            }
+        }
+        onExited: (exitCode, exitStatus) => {
+            root.busy = false
+        }
+    }
+
+    Process {
+        id: pickerProcess
+        command: ["a16een-audio-sync", "pick"]
+        running: false
+        stdout: StdioCollector {
+            onStreamFinished: root.handlePick(String(text || "{}"))
+        }
+        stderr: StdioCollector {
+            onStreamFinished: {
+                const detail = String(text || "").trim()
+                if (detail.length)
+                    root.statusMessage = detail
+            }
+        }
+    }
+
+    Timer {
+        interval: 2200
+        repeat: true
+        running: root.active
+        onTriggered: {
+            root.refreshStatus()
+            if (Date.now() - root.lastDiscoverAt > 6500)
+                root.refreshDevices()
+        }
+    }
+
+    Flickable {
+        anchors.fill: parent
+        contentWidth: width
+        contentHeight: contentColumn.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+
+        Column {
+            id: contentColumn
+            width: parent.width
+            spacing: 9
+
+            Rectangle {
+                width: parent.width
+                height: 100
+                radius: 12
+                color: root.subtleColor
+                border.width: 1
+                border.color: root.borderColor
+
+                Column {
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    spacing: 7
+
+                    Row {
+                        width: parent.width
+                        height: 26
+                        spacing: 7
+
+                        Rectangle {
+                            width: 27
+                            height: 27
+                            radius: 8
+                            color: root.surfaceColor
+                            border.width: 1
+                            border.color: root.borderColor
+                            Text {
+                                anchors.centerIn: parent
+                                text: "♫"
+                                color: root.iconColor
+                                font.pixelSize: 15
+                            }
+                        }
+
+                        Column {
+                            width: parent.width - 34
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 2
+                            Text {
+                                width: parent.width
+                                text: root.following ? "SYNCED TO " + String(root.following.host_name || "DEVICE").toUpperCase()
+                                    : (root.localSession && root.localSession.active ? "SHARING" : "AUDIO SYNC")
+                                color: root.mutedColor
+                                font.pixelSize: 7
+                                font.weight: Font.DemiBold
+                                font.letterSpacing: 0.7
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                width: parent.width
+                                text: root.sessionTitle
+                                color: root.textColor
+                                font.pixelSize: 10
+                                font.weight: Font.DemiBold
+                                elide: Text.ElideRight
+                            }
+                        }
+                    }
+
+                    Row {
+                        width: parent.width
+                        height: 30
+                        spacing: 6
+
+                        Rectangle {
+                            width: (parent.width - 6) / 2
+                            height: 29
+                            radius: 8
+                            color: shareCurrentMouse.containsMouse ? root.hoverColor : root.surfaceColor
+                            border.width: 1
+                            border.color: root.borderColor
+                            Text {
+                                anchors.centerIn: parent
+                                text: "SHARE CURRENT"
+                                color: root.textColor
+                                font.pixelSize: 7
+                                font.weight: Font.DemiBold
+                                font.letterSpacing: 0.3
+                            }
+                            MouseArea {
+                                id: shareCurrentMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                enabled: !root.busy && !root.following
+                                onClicked: root.runAction(["share-current"])
+                            }
+                        }
+
+                        Rectangle {
+                            width: (parent.width - 6) / 2
+                            height: 29
+                            radius: 8
+                            color: openMediaMouse.containsMouse ? root.hoverColor : root.surfaceColor
+                            border.width: 1
+                            border.color: root.borderColor
+                            Text {
+                                anchors.centerIn: parent
+                                text: "OPEN MEDIA"
+                                color: root.textColor
+                                font.pixelSize: 7
+                                font.weight: Font.DemiBold
+                                font.letterSpacing: 0.3
+                            }
+                            MouseArea {
+                                id: openMediaMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                enabled: !root.busy && !root.following
+                                onClicked: pickerProcess.running = true
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row {
+                width: parent.width
+                height: 17
+                spacing: 5
+                Text {
+                    text: "DEVICES"
+                    color: root.textColor
+                    font.pixelSize: 8
+                    font.weight: Font.DemiBold
+                    font.letterSpacing: 0.5
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+                Item { width: 1; height: 1 }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: String(root.peers.length) + " paired"
+                    color: root.mutedColor
+                    font.pixelSize: 7
+                }
+                Item { width: 1; height: 1 }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "↻"
+                    color: root.secondaryColor
+                    font.pixelSize: 13
+                }
+                MouseArea {
+                    anchors.right: parent.right
+                    width: 30
+                    height: parent.height
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.refreshDevices()
+                }
+            }
+
+            Column {
+                width: parent.width
+                spacing: 5
+                visible: root.peers.length > 0
+
+                Repeater {
+                    model: root.peers
+                    delegate: Rectangle {
+                        id: peerRow
+                        required property var modelData
+                        width: parent.width
+                        height: modelData.role === "controller" ? 69 : 49
+                        radius: 10
+                        color: root.surfaceColor
+                        border.width: 1
+                        border.color: root.borderColor
+
+                        Column {
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            spacing: 5
+
+                            Row {
+                                width: parent.width
+                                height: 17
+                                spacing: 6
+                                Rectangle {
+                                    width: 6
+                                    height: 6
+                                    radius: 3
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: peerRow.modelData.online ? "#53A77B" : root.mutedColor
+                                }
+                                Text {
+                                    width: parent.width - 55
+                                    text: String(peerRow.modelData.name || "A16EEN device")
+                                    color: root.textColor
+                                    font.pixelSize: 8
+                                    font.weight: Font.DemiBold
+                                    elide: Text.ElideRight
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+                                Text {
+                                    width: 42
+                                    text: peerRow.modelData.role === "controller" ? String(peerRow.modelData.volume) + "%" : "PAIRED"
+                                    color: root.mutedColor
+                                    font.pixelSize: 7
+                                    horizontalAlignment: Text.AlignRight
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+                                Text {
+                                    text: "×"
+                                    color: root.mutedColor
+                                    font.pixelSize: 13
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        anchors.margins: -5
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.forgetDevice(peerRow.modelData)
+                                    }
+                                }
+                            }
+
+                            Row {
+                                width: parent.width
+                                height: 24
+                                visible: peerRow.modelData.role === "controller"
+                                spacing: 7
+
+                                Text {
+                                    text: "VOLUME"
+                                    color: root.mutedColor
+                                    font.pixelSize: 6
+                                    font.weight: Font.DemiBold
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+
+                                Rectangle {
+                                    id: volumeTrack
+                                    width: parent.width - 65
+                                    height: 5
+                                    radius: 3
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: root.borderColor
+
+                                    Rectangle {
+                                        width: volumeTrack.width * Math.max(0, Math.min(100, Number(peerRow.modelData.volume || 0))) / 100
+                                        height: parent.height
+                                        radius: 3
+                                        color: root.accentColor
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        anchors.margins: -8
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: mouse => root.setPeerVolume(peerRow.modelData.id,
+                                            100 * Math.max(0, Math.min(1, mouse.x / volumeTrack.width)))
+                                    }
+                                }
+
+                                Text {
+                                    width: 24
+                                    text: peerRow.modelData.online ? String(peerRow.modelData.volume) + "%" : "—"
+                                    color: root.secondaryColor
+                                    font.pixelSize: 7
+                                    horizontalAlignment: Text.AlignRight
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+                            }
+
+                            Text {
+                                visible: peerRow.modelData.role === "receiver"
+                                text: "This device allowed remote volume control"
+                                color: root.mutedColor
+                                font.pixelSize: 6
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    visible: root.peers.length === 0
+                    width: parent.width
+                    text: "No paired devices"
+                    color: root.mutedColor
+                    font.pixelSize: 8
+                }
+            }
+
+            Row {
+                width: parent.width
+                height: 17
+                spacing: 5
+                Text {
+                    text: "NEARBY"
+                    color: root.textColor
+                    font.pixelSize: 8
+                    font.weight: Font.DemiBold
+                    font.letterSpacing: 0.5
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+                Text {
+                    text: String(root.unpairedDevices.length) + " found"
+                    color: root.mutedColor
+                    font.pixelSize: 7
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+            }
+
+            Column {
+                width: parent.width
+                spacing: 5
+                Repeater {
+                    model: root.unpairedDevices
+                    delegate: Rectangle {
+                        id: nearbyRow
+                        required property var modelData
+                        width: parent.width
+                        height: 44
+                        radius: 9
+                        color: root.surfaceColor
+                        border.width: 1
+                        border.color: root.borderColor
+
+                        Row {
+                            anchors.fill: parent
+                            anchors.leftMargin: 9
+                            anchors.rightMargin: 7
+                            spacing: 7
+
+                            Column {
+                                width: parent.width - 83
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 2
+                                Text {
+                                    width: parent.width
+                                    text: String(nearbyRow.modelData.name || "A16EEN device")
+                                    color: root.textColor
+                                    font.pixelSize: 8
+                                    font.weight: Font.DemiBold
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    width: parent.width
+                                    text: String(nearbyRow.modelData.ip || "")
+                                    color: root.mutedColor
+                                    font.pixelSize: 7
+                                }
+                            }
+
+                            Rectangle {
+                                width: 68
+                                height: 25
+                                radius: 7
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: requestMouse.containsMouse ? root.hoverColor : root.subtleColor
+                                border.width: 1
+                                border.color: root.borderColor
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "REQUEST"
+                                    color: root.textColor
+                                    font.pixelSize: 7
+                                    font.weight: Font.DemiBold
+                                }
+                                MouseArea {
+                                    id: requestMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    enabled: !root.busy
+                                    onClicked: root.requestDevice(nearbyRow.modelData)
+                                }
+                            }
+                        }
+                    }
+                }
+                Text {
+                    visible: root.unpairedDevices.length === 0
+                    width: parent.width
+                    text: "No other A16EEN devices found"
+                    color: root.mutedColor
+                    font.pixelSize: 8
+                }
+            }
+
+            Row {
+                width: parent.width
+                height: 26
+                spacing: 8
+                visible: (root.localSession && root.localSession.active) || root.following
+
+                Rectangle {
+                    width: 28
+                    height: 25
+                    radius: 7
+                    color: root.subtleColor
+                    border.width: 1
+                    border.color: root.borderColor
+                    Text {
+                        anchors.centerIn: parent
+                        text: root.localSession && root.localSession.active && !root.localSession.paused ? "Ⅱ" : "▶"
+                        color: root.iconColor
+                        font.pixelSize: 10
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: !!(root.localSession && root.localSession.active)
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.runAction(["toggle"])
+                    }
+                }
+
+                Rectangle {
+                    width: 54
+                    height: 25
+                    radius: 7
+                    color: root.subtleColor
+                    border.width: 1
+                    border.color: root.borderColor
+                    Text {
+                        anchors.centerIn: parent
+                        text: "STOP"
+                        color: root.secondaryColor
+                        font.pixelSize: 7
+                        font.weight: Font.DemiBold
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: !!(root.localSession && root.localSession.active)
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.runAction(["stop"])
+                    }
+                }
+
+                Item { width: 1; height: 1 }
+                Text {
+                    text: root.following ? "FOLLOWING" : "LIVE"
+                    color: root.accentColor
+                    font.pixelSize: 7
+                    font.weight: Font.DemiBold
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+            }
+
+            Text {
+                width: parent.width
+                visible: root.statusMessage.length > 0
+                text: root.statusMessage
+                color: root.statusMessage.toLowerCase().includes("failed") || root.statusMessage.toLowerCase().includes("could not")
+                    ? "#C35C54" : root.mutedColor
+                font.pixelSize: 7
+                wrapMode: Text.Wrap
+            }
+        }
+    }
+}

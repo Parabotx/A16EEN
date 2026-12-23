@@ -87,6 +87,12 @@ jobs:
           python3 tests/test_music_elements.py
           python3 tests/test_widget_settings.py
           python3 tests/test_ai_assistant.py
+          python3 -m py_compile scripts/a16een-audio-sync
+          python3 tests/test_audio_sync.py
+          grep -Fq 'a16een-audio-sync' scripts/install.sh
+          grep -Fq 'AudioSyncPrompt {' quickshell/a16een/shell.qml
+          grep -Fq 'AudioSyncPage.qml' quickshell/a16een/ui/ToolsPanel.qml
+          grep -Fq 'a16een-audio-sync.service' scripts/install.sh
           python3 -m py_compile scripts/a16een-dev-agent
           python3 tests/test_dev_agent.py
           bash -n scripts/a16een

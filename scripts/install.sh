@@ -522,6 +522,7 @@ sudo install -Dm755 "$ROOT_DIR/scripts/a16een-data-meter" /usr/local/bin/a16een-
 sudo install -Dm755 "$ROOT_DIR/scripts/a16een-transparency" /usr/local/bin/a16een-transparency
 sudo install -Dm755 "$ROOT_DIR/scripts/a16een-wallpaper-theme" /usr/local/bin/a16een-wallpaper-theme
 sudo install -Dm755 "$ROOT_DIR/scripts/a16een-music" /usr/local/bin/a16een-music
+sudo install -Dm755 "$ROOT_DIR/scripts/a16een-audio-sync" /usr/local/bin/a16een-audio-sync
 sudo install -Dm755 "$ROOT_DIR/scripts/a16een-music-diagnose" /usr/local/bin/a16een-music-diagnose
 sudo install -Dm755 "$ROOT_DIR/scripts/a16een-widget-settings" /usr/local/bin/a16een-widget-settings
 sudo install -Dm755 "$ROOT_DIR/scripts/a16een-ai" /usr/local/bin/a16een-ai
@@ -547,6 +548,24 @@ a16een-wallpaper-theme status >/dev/null
 
 # Enable the MPV theme on first install/update, but respect an explicit user opt-out.
 /usr/local/bin/a16een-mpv-theme install
+
+# Audio Sync runs as the logged-in user so it can access that user's MPV and audio output.
+USER_SYSTEMD_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+mkdir -p "$USER_SYSTEMD_DIR"
+install -Dm644 "$ROOT_DIR/systemd/user/a16een-audio-sync.service" "$USER_SYSTEMD_DIR/a16een-audio-sync.service"
+if command -v systemctl >/dev/null 2>&1; then
+    if systemctl --user daemon-reload >/dev/null 2>&1 &&
+       systemctl --user enable a16een-audio-sync.service >/dev/null 2>&1; then
+        if systemctl --user restart a16een-audio-sync.service >/dev/null 2>&1 ||
+           systemctl --user start a16een-audio-sync.service >/dev/null 2>&1; then
+            echo "==> A16EEN Audio Sync is active on this device."
+        else
+            echo "WARNING: A16EEN Audio Sync could not start. Check: systemctl --user status a16een-audio-sync.service" >&2
+        fi
+    else
+        echo "WARNING: could not register the A16EEN Audio Sync user service." >&2
+    fi
+fi
 
 # Initialize persistent navbar appearance state from the saved workspace registry.
 # The helper merges defaults and never overwrites any previously stored choices.
