@@ -8,6 +8,7 @@ Item {
     property var palette: null
     property bool active: false
     property var peers: []
+    property var outgoingRequests: []
     property var devices: []
     property var localSession: ({})
     property var following: null
@@ -59,7 +60,11 @@ Item {
     }
 
     function requestDevice(device) {
-        root.runAction(["request", String(device.id), String(device.ip), String(device.port)])
+        root.runAction(["request", String(device.id), String(device.ip), String(device.port), String(device.name || "A16EEN device")])
+    }
+
+    function outgoingFor(deviceId) {
+        return root.outgoingRequests.find(item => String(item.peer_id) === String(deviceId)) || null
     }
 
     function forgetDevice(peer) {
@@ -95,9 +100,22 @@ Item {
             onStreamFinished: {
                 const result = root.parseJson(String(text || "{}"), ({}))
                 if (result.ok) {
+                    const previousRequests = root.outgoingRequests.slice()
                     root.peers = Array.isArray(result.peers) ? result.peers : []
+                    root.outgoingRequests = Array.isArray(result.outgoing) ? result.outgoing : []
                     root.localSession = result.session || ({})
                     root.following = result.following || null
+                    const rejected = root.outgoingRequests.find(item => item.status === "rejected")
+                    if (rejected)
+                        root.statusMessage = "Request declined by " + String(rejected.name || "device")
+                    else {
+                        const nowPending = root.outgoingRequests.map(item => String(item.peer_id))
+                        const pairedRequest = previousRequests.find(item =>
+                            !nowPending.includes(String(item.peer_id))
+                            && root.peers.some(peer => String(peer.id) === String(item.peer_id)))
+                        if (pairedRequest)
+                            root.statusMessage = "Connected to " + String(pairedRequest.name || "device")
+                    }
                 }
             }
         }
@@ -493,6 +511,7 @@ Item {
                     delegate: Rectangle {
                         id: nearbyRow
                         required property var modelData
+                        property var outgoingRequest: root.outgoingFor(modelData.id)
                         width: parent.width
                         height: 44
                         radius: 9
@@ -536,7 +555,8 @@ Item {
                                 border.color: root.borderColor
                                 Text {
                                     anchors.centerIn: parent
-                                    text: "REQUEST"
+                                    text: nearbyRow.outgoingRequest && nearbyRow.outgoingRequest.status === "pending"
+                                        ? "WAITING" : "REQUEST"
                                     color: root.textColor
                                     font.pixelSize: 7
                                     font.weight: Font.DemiBold
@@ -546,7 +566,7 @@ Item {
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
-                                    enabled: !root.busy
+                                    enabled: !root.busy && !(nearbyRow.outgoingRequest && nearbyRow.outgoingRequest.status === "pending")
                                     onClicked: root.requestDevice(nearbyRow.modelData)
                                 }
                             }

@@ -304,7 +304,7 @@ def peer_by_token(data: dict[str, Any], token: str) -> dict[str, Any] | None:
     return None
 
 
-def request_pair(device_id: str, ip: str, port: int) -> dict[str, Any]:
+def request_pair(device_id: str, ip: str, port: int, device_name: str = "A16EEN device") -> dict[str, Any]:
     if not safe_peer_ip(ip) or not 1024 <= int(port) <= 65535:
         raise ValueError("That device is not on a private local network.")
     data = read_state()
@@ -313,8 +313,8 @@ def request_pair(device_id: str, ip: str, port: int) -> dict[str, Any]:
     request_id = uuid.uuid4().hex
     request_key = secrets.token_urlsafe(32)
     outgoing = {
-        "id": request_id, "peer_id": str(device_id), "peer_name": "A16EEN device",
-        "ip": str(ip), "port": int(port), "request_key": request_key,
+        "id": request_id, "peer_id": str(device_id), "peer_name": str(device_name)[:64],
+        "ip": str(ip), "port": int(port), "request_key": request_key, "status": "pending",
         "created_at": time.time(),
     }
     data["outgoing"] = [item for item in data["outgoing"] if item.get("peer_id") != str(device_id)]
@@ -462,14 +462,46 @@ def accept_pairing(request_id: str) -> dict[str, Any]:
     return {"ok": True, "message": "Device paired. It can now sync media and control this device's volume."}
 
 
+def handle_pair_rejected(payload: dict[str, Any], remote_ip: str) -> dict[str, Any]:
+    request_id = str(payload.get("request_id") or "")
+    request_key = str(payload.get("request_key") or "")
+    peer_id = str(payload.get("peer_id") or "")
+    with _STATE_LOCK:
+        state = read_state()
+        request = next((item for item in state["outgoing"] if item.get("id") == request_id), None)
+        if (
+            not request
+            or not hmac.compare_digest(str(request.get("request_key") or ""), request_key)
+            or str(request.get("ip") or "") != remote_ip
+            or str(request.get("peer_id") or "") != peer_id
+        ):
+            raise ValueError("The pairing rejection did not match a pending request.")
+        request["status"] = "rejected"
+        request["rejected_at"] = time.time()
+        save_state(state)
+    return {"ok": True}
+
+
 def reject_pairing(request_id: str) -> dict[str, Any]:
     with _STATE_LOCK:
         state = read_state()
-        old_count = len(state["incoming"])
+        pending = next((item for item in state["incoming"] if item.get("id") == request_id), None)
         state["incoming"] = [item for item in state["incoming"] if item.get("id") != request_id]
         save_state(state)
-    if old_count == len(state["incoming"]):
+    if not pending:
         return {"ok": False, "error": "That request is no longer available."}
+    try:
+        post_json(
+            "http://" + str(pending["ip"]) + ":" + str(pending["port"]) + "/v1/pair/rejected",
+            {
+                "request_id": request_id,
+                "request_key": str(pending["request_key"]),
+                "peer_id": read_state()["device_id"],
+            },
+            timeout=0.9,
+        )
+    except Exception:
+        pass
     return {"ok": True, "message": "Request declined."}
 
 
@@ -1110,6 +1142,24 @@ class AudioSyncHandler(http.server.BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
 
+    def do_HEAD(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        if not parsed.path.startswith("/v1/media/"):
+            self.send_error(404)
+            return
+        query = urllib.parse.parse_qs(parsed.query)
+        token = str((query.get("token") or [""])[0])
+        peer = peer_by_token(read_state(), token)
+        if not peer or peer.get("role") != "controller":
+            self.send_error(403)
+            return
+        session = read_state().get("session")
+        session_id = parsed.path.rsplit("/", 1)[-1]
+        if not isinstance(session, dict) or session.get("id") != session_id or session.get("source_type") != "file":
+            self.send_error(404)
+            return
+        self.serve_media_file(Path(str(session.get("source") or "")))
+
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         try:
@@ -1120,6 +1170,10 @@ class AudioSyncHandler(http.server.BaseHTTPRequestHandler):
                 return
             if parsed.path == "/v1/pair/complete":
                 result = handle_pair_complete(payload, self.client_address[0])
+                self.send_json(200, result)
+                return
+            if parsed.path == "/v1/pair/rejected":
+                result = handle_pair_rejected(payload, self.client_address[0])
                 self.send_json(200, result)
                 return
             if parsed.path == "/v1/volume":
@@ -1232,6 +1286,11 @@ def cli_status() -> dict[str, Any]:
         "session": session if session.get("active") else {"active": False},
         "following": following if following.get("session_id") else None,
         "peers": list_peers(),
+        "outgoing": [
+            {"peer_id": item.get("peer_id"), "name": item.get("peer_name"),
+             "status": item.get("status", "pending")}
+            for item in state["outgoing"]
+        ],
         "pending": len(state["incoming"]),
     }
 
@@ -1268,7 +1327,7 @@ def main(argv: list[str]) -> None:
               "Usage:\n"
               "  a16een-audio-sync daemon\n"
               "  a16een-audio-sync status|discover|pending|peers\n"
-              "  a16een-audio-sync request ID IP PORT\n"
+              "  a16een-audio-sync request ID IP PORT [DEVICE_NAME]\n"
               "  a16een-audio-sync accept|reject REQUEST_ID\n"
               "  a16een-audio-sync share-current|share FILE|pick|stop\n"
               "  a16een-audio-sync pause|resume|toggle\n"
@@ -1294,9 +1353,9 @@ def main(argv: list[str]) -> None:
     if action == "peers":
         emit({"ok": True, "peers": list_peers()})
     if action == "request":
-        if len(args) != 3:
+        if len(args) not in (3, 4):
             raise ValueError("Choose a discovered device to request.")
-        emit(request_pair(args[0], args[1], int(args[2])))
+        emit(request_pair(args[0], args[1], int(args[2]), args[3] if len(args) == 4 else "A16EEN device"))
     if action == "accept":
         if len(args) != 1:
             raise ValueError("A pairing request ID is required.")

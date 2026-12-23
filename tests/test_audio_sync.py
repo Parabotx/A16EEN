@@ -89,6 +89,7 @@ with tempfile.TemporaryDirectory() as temporary:
         "ip": "127.0.0.1",
         "port": 43817,
         "request_key": "one-time-key-" + ("z" * 32),
+        "status": "pending",
         "created_at": time.time(),
     }]
     state["outgoing"] = outgoing
@@ -105,6 +106,28 @@ with tempfile.TemporaryDirectory() as temporary:
     state = audio.read_state()
     peer = next(item for item in state["peers"] if item["id"] == "d" * 32)
     assert peer["role"] == "controller" and peer["token"] == callback_payload["token"]
+
+    # Pair rejections are reported only to the device that sent the matching request.
+    state = audio.read_state()
+    state["outgoing"] = [{
+        "id": "9" * 32, "peer_id": "8" * 32, "ip": "127.0.0.1", "port": 43817,
+        "request_key": "reject-key-" + ("r" * 32), "status": "pending", "created_at": time.time(),
+    }]
+    audio.save_state(state)
+    rejected = audio.handle_pair_rejected({
+        "request_id": "9" * 32,
+        "request_key": "reject-key-" + ("r" * 32),
+        "peer_id": "8" * 32,
+    }, "127.0.0.1")
+    assert rejected["ok"] and audio.read_state()["outgoing"][0]["status"] == "rejected"
+    try:
+        audio.handle_pair_rejected({
+            "request_id": "9" * 32, "request_key": "wrong",
+            "peer_id": "8" * 32,
+        }, "127.0.0.1")
+        raise AssertionError("a mismatched pairing rejection must not be trusted")
+    except ValueError:
+        pass
 
     try:
         audio.handle_pair_complete({
