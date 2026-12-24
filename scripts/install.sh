@@ -567,6 +567,26 @@ if command -v systemctl >/dev/null 2>&1; then
     fi
 fi
 
+# Permit Audio Sync only from private IPv4 LAN ranges when a supported firewall is active.
+configure_audio_sync_firewall() {
+    private_networks="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16"
+    if command -v firewall-cmd >/dev/null 2>&1 && sudo firewall-cmd --state >/dev/null 2>&1; then
+        for network in $private_networks; do
+            sudo firewall-cmd --permanent --add-rich-rule="rule family=ipv4 source address=$network port port=43817 protocol=tcp accept" >/dev/null 2>&1 || true
+            sudo firewall-cmd --permanent --add-rich-rule="rule family=ipv4 source address=$network port port=43818 protocol=udp accept" >/dev/null 2>&1 || true
+        done
+        sudo firewall-cmd --reload >/dev/null 2>&1 || true
+        echo "==> Audio Sync LAN ports allowed from private IPv4 networks (firewalld)."
+    elif command -v ufw >/dev/null 2>&1 && sudo ufw status 2>/dev/null | grep -q '^Status: active'; then
+        for network in $private_networks; do
+            sudo ufw allow from "$network" to any port 43817 proto tcp >/dev/null 2>&1 || true
+            sudo ufw allow from "$network" to any port 43818 proto udp >/dev/null 2>&1 || true
+        done
+        echo "==> Audio Sync LAN ports allowed from private IPv4 networks (ufw)."
+    fi
+}
+configure_audio_sync_firewall
+
 # Initialize persistent navbar appearance state from the saved workspace registry.
 # The helper merges defaults and never overwrites any previously stored choices.
 if ! /usr/local/bin/a16een-navbar-appearance get >/dev/null; then
