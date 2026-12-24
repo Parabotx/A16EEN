@@ -20,6 +20,7 @@ Item {
     property string discoveryMessage: ""
     property string manualAddress: ""
     property var localAddresses: []
+    property var networkInterfaces: []
     property int localPort: 43817
     property int lastDiscoverAt: 0
 
@@ -124,6 +125,8 @@ Item {
                     root.outgoingRequests = Array.isArray(result.outgoing) ? result.outgoing : []
                     root.localAddresses = result.device && Array.isArray(result.device.addresses)
                         ? result.device.addresses : []
+                    root.networkInterfaces = result.device && Array.isArray(result.device.interfaces)
+                        ? result.device.interfaces : []
                     root.localPort = Number(result.device && result.device.port ? result.device.port : 43817)
                     root.localSession = result.session || ({})
                     root.following = result.following || null
@@ -276,7 +279,7 @@ Item {
             Rectangle {
                 width: parent.width
                 height: root.mode === "join" ? 174
-                    : ((root.localSession && root.localSession.active) ? 108 : 156)
+                    : ((root.localSession && root.localSession.active) ? 82 : 156)
                 radius: 14
                 color: root.subtleColor
                 border.width: 1
@@ -392,16 +395,6 @@ Item {
                             wrapMode: Text.Wrap
                         }
 
-                        Text {
-                            width: parent.width
-                            text: root.localAddresses.length
-                                ? root.localAddresses.map(address => address + ":" + root.localPort).join("   •   ")
-                                : "No private IPv4 address detected"
-                            color: root.textColor
-                            font.pixelSize: 8
-                            font.weight: Font.DemiBold
-                            wrapMode: Text.Wrap
-                        }
                     }
 
                     Column {
@@ -726,6 +719,42 @@ Item {
                     text: "No device connected"
                     color: root.mutedColor
                     font.pixelSize: 8
+                }
+            }
+
+            Rectangle {
+                visible: root.mode === "share" && !!(root.localSession && root.localSession.active)
+                width: parent.width
+                height: Math.max(54, addressColumn.implicitHeight + 18)
+                radius: 10
+                color: root.subtleColor
+                border.width: 1
+                border.color: root.borderColor
+
+                Column {
+                    id: addressColumn
+                    anchors.fill: parent
+                    anchors.margins: 9
+                    spacing: 4
+                    Text {
+                        text: "SHARE ADDRESS"
+                        color: root.mutedColor
+                        font.pixelSize: 7
+                        font.weight: Font.DemiBold
+                        font.letterSpacing: 0.6
+                    }
+                    Text {
+                        width: parent.width
+                        text: root.networkInterfaces.length
+                            ? root.networkInterfaces.map(entry => String(entry.name || "LAN") + "  " + String(entry.ip || "") + ":" + root.localPort).join("\n")
+                            : (root.localAddresses.length
+                                ? root.localAddresses.map(address => address + ":" + root.localPort).join("\n")
+                                : "No private IPv4 address detected")
+                        color: root.textColor
+                        font.pixelSize: 8
+                        font.weight: Font.DemiBold
+                        wrapMode: Text.Wrap
+                    }
                 }
             }
 
