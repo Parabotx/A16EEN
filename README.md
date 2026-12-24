@@ -531,6 +531,14 @@ Power actions such as closing the focused window, logging out, suspending, resta
 
 The assistant requires an internet connection and a working Gemini API key. It uses the Gemini 3.8 Flash API by default. You can check the key state with `a16 ai status` or remove the saved key with `a16 ai key remove`. The desktop's normal controls and terminal commands continue to work without AI.
 
+## LAN Audio Sync
+
+A16EEN's **Tools → Audio Sync** connects nearby A16EEN devices on the same private Wi-Fi/LAN. Discover a device, send a pairing request, and the receiving desktop shows an approval popup. Approval creates a trusted connection; the initiating device can then synchronize shared audio/video and adjust that receiver's master output volume independently.
+
+Use **Share current** to mirror the active MPV playback, or **Open media** to choose a local audio/video file. The host streams local media over the LAN with HTTP range support, so receivers do not need a copy of the file and can seek with the session. Playback state is polled and corrected for drift. Multiple paired receivers can join the same session with independent volume levels. Stop sharing or forget a device at any time.
+
+Pairing is required before control; discovery alone cannot change another device. The feature uses a per-device random credential after the user accepts the request and only accepts private/local-network peers. It synchronizes MPV playback (including the A16EEN Music player); browser tabs and unrelated player apps are not captured automatically.
+
 ### Build mode: local A16EEN developer agent
 
 Select **Build** in the assistant's mode selector when you want AI to change A16EEN itself. The agent inspects the installed source checkout, searches and reads connected components, prepares complete multi-file changes, validates supported syntax, and shows an approval card before writing anything. Approved changes are backed up and mapped into live Quickshell, Niri, and lock-screen configuration where applicable. The agent can run A16EEN's fixed quick/full test suites and roll back its latest applied change.

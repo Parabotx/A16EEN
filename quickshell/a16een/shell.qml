@@ -2046,6 +2046,11 @@ ShellRoot {
         onRemoveRequested: id => root.removeNotificationHistory(id)
     }
 
+    AudioSyncPrompt {
+        modelData: root.primaryScreen
+        dockVisible: !root.secureLockActive
+    }
+
     // Keep the optional Quick Tool card uninstantiated during shell startup.
     // The card is created on demand by ensureQuickToolWindow().
     Component {
