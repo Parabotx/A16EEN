@@ -307,6 +307,7 @@ with tempfile.TemporaryDirectory() as temporary:
         SOL_SOCKET=audio.socket.SOL_SOCKET,
         SO_BROADCAST=audio.socket.SO_BROADCAST,
         timeout=audio.socket.timeout,
+        gethostname=audio.socket.gethostname,
         socket=lambda *args: fake_udp,
     )
     with mock.patch.object(audio, "get_json", return_value={"ok": True}), \
