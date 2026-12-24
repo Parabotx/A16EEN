@@ -18,6 +18,7 @@ Item {
     property bool discovering: false
     property bool hasScanned: false
     property string discoveryMessage: ""
+    property string manualAddress: ""
     property int lastDiscoverAt: 0
 
     readonly property color textColor: root.palette && root.palette.textColor ? root.palette.textColor : "#191919"
@@ -80,6 +81,15 @@ Item {
             "request", String(device.id), String(device.ip), String(device.port),
             String(device.name || "A16EEN device"), "join"
         ])
+    }
+
+    function joinAddress() {
+        const address = String(root.manualAddress || "").trim()
+        if (!address.length) {
+            root.statusMessage = "Enter the IP address of the device that is sharing."
+            return
+        }
+        root.runAction(["join-ip", address])
     }
 
     function outgoingFor(deviceId) {
@@ -747,6 +757,74 @@ Item {
                         || root.discoveryMessage.toLowerCase().includes("failed") ? "#C35C54" : root.mutedColor
                     font.pixelSize: 7
                     wrapMode: Text.Wrap
+                }
+            }
+
+            Row {
+                width: parent.width
+                height: 32
+                spacing: 6
+                visible: root.mode === "join"
+
+                Rectangle {
+                    width: parent.width - 78
+                    height: 30
+                    radius: 8
+                    color: root.surfaceColor
+                    border.width: 1
+                    border.color: root.borderColor
+
+                    Text {
+                        anchors.left: parent.left
+                        anchors.leftMargin: 9
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "Device IP address"
+                        color: root.mutedColor
+                        font.pixelSize: 8
+                        visible: ipInput.text.length === 0
+                    }
+
+                    TextInput {
+                        id: ipInput
+                        anchors.fill: parent
+                        anchors.leftMargin: 9
+                        anchors.rightMargin: 8
+                        verticalAlignment: TextInput.AlignVCenter
+                        text: root.manualAddress
+                        color: root.textColor
+                        selectionColor: root.accentColor
+                        selectedTextColor: "#FFFFFF"
+                        font.pixelSize: 8
+                        selectByMouse: true
+                        inputMethodHints: Qt.ImhNoPredictiveText
+                        onTextChanged: root.manualAddress = text
+                        Keys.onReturnPressed: root.joinAddress()
+                        Keys.onEnterPressed: root.joinAddress()
+                    }
+                }
+
+                Rectangle {
+                    width: 72
+                    height: 30
+                    radius: 8
+                    color: joinIpMouse.containsMouse ? root.hoverColor : root.subtleColor
+                    border.width: 1
+                    border.color: root.borderColor
+                    Text {
+                        anchors.centerIn: parent
+                        text: "JOIN IP"
+                        color: root.textColor
+                        font.pixelSize: 7
+                        font.weight: Font.DemiBold
+                    }
+                    MouseArea {
+                        id: joinIpMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        enabled: !root.busy
+                        onClicked: root.joinAddress()
+                    }
                 }
             }
 
