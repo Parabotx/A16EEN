@@ -228,17 +228,72 @@ def get_json(url: str, token: str = "", timeout: float = 1.2) -> dict[str, Any]:
 
 def device_info(port: int = HTTP_PORT) -> dict[str, Any]:
     state = read_state()
+    session = local_session_state(None)
     return {
         "id": state["device_id"],
         "name": state["device_name"],
         "port": int(port),
         "version": APP_VERSION,
         "kind": "a16een-audio-sync",
+        "sharing": bool(session.get("active")),
+        "session_title": str(session.get("title") or "")[:96] if session.get("active") else "",
     }
 
 
-def discover_devices(timeout: float = 1.3) -> list[dict[str, Any]]:
-    """Find A16EEN Audio Sync services through LAN broadcast and multicast."""
+def discovery_broadcast_targets() -> list[str]:
+    """Return global and per-interface IPv4 broadcast destinations."""
+    targets = {"255.255.255.255", "239.255.83.16"}
+    try:
+        result = subprocess.run(
+            ["ip", "-j", "-4", "addr", "show", "up"],
+            capture_output=True, text=True, timeout=1.2, check=False,
+        )
+        interfaces = json.loads(result.stdout or "[]") if result.returncode == 0 else []
+    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
+        interfaces = []
+    for interface in interfaces if isinstance(interfaces, list) else []:
+        if not isinstance(interface, dict) or interface.get("ifname") == "lo":
+            continue
+        flags = interface.get("flags") or []
+        if flags and "UP" not in flags:
+            continue
+        for address in interface.get("addr_info") or []:
+            if not isinstance(address, dict) or address.get("family") != "inet":
+                continue
+            if address.get("scope") not in (None, "global"):
+                continue
+            try:
+                local = ipaddress.ip_address(str(address.get("local") or ""))
+                prefix = int(address.get("prefixlen", 32))
+                network = ipaddress.ip_interface(f"{local}/{prefix}").network
+            except (ValueError, TypeError):
+                continue
+            if local.is_loopback or local.is_link_local or local.is_multicast or prefix >= 31:
+                continue
+            broadcast = str(address.get("broadcast") or network.broadcast_address)
+            try:
+                candidate = ipaddress.ip_address(broadcast)
+            except ValueError:
+                continue
+            if candidate.version == 4 and not candidate.is_loopback and not candidate.is_multicast:
+                targets.add(str(candidate))
+    return ["255.255.255.255", "239.255.83.16"] + sorted(
+        target for target in targets if target not in ("255.255.255.255", "239.255.83.16")
+    )
+
+
+def discover_devices(timeout: float = 2.4) -> list[dict[str, Any]]:
+    """Find active A16EEN shares through global, multicast and interface broadcasts."""
+    try:
+        local_info = get_json("http://127.0.0.1:" + str(HTTP_PORT) + "/v1/info", timeout=0.5)
+    except RuntimeError as error:
+        raise RuntimeError(
+            "Audio Sync is not running on this device. Restart it with "
+            "'systemctl --user restart a16een-audio-sync.service', then refresh."
+        ) from error
+    if not local_info.get("ok"):
+        raise RuntimeError("The local Audio Sync service did not pass its health check.")
+
     found: dict[str, dict[str, Any]] = {}
     client = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
@@ -246,11 +301,11 @@ def discover_devices(timeout: float = 1.3) -> list[dict[str, Any]]:
         client.bind(("", 0))
         client.settimeout(0.15)
         packet = DISCOVERY_MAGIC + b"\n"
-        for address in (("255.255.255.255", DISCOVERY_PORT), ("239.255.83.16", DISCOVERY_PORT)):
+        for target in discovery_broadcast_targets():
             try:
-                client.sendto(packet, address)
+                client.sendto(packet, (target, DISCOVERY_PORT))
             except OSError:
-                pass
+                continue
         deadline = time.monotonic() + max(0.2, min(float(timeout), 3.0))
         own_id = read_state()["device_id"]
         while time.monotonic() < deadline:
@@ -304,7 +359,12 @@ def peer_by_token(data: dict[str, Any], token: str) -> dict[str, Any] | None:
     return None
 
 
-def request_pair(device_id: str, ip: str, port: int, device_name: str = "A16EEN device") -> dict[str, Any]:
+def request_pair(
+    device_id: str, ip: str, port: int, device_name: str = "A16EEN device", mode: str = "share"
+) -> dict[str, Any]:
+    mode = str(mode or "share").lower()
+    if mode not in ("share", "join"):
+        raise ValueError("Choose Share or Join when connecting.")
     if not safe_peer_ip(ip) or not 1024 <= int(port) <= 65535:
         raise ValueError("That device is not on a private local network.")
     data = read_state()
@@ -314,8 +374,8 @@ def request_pair(device_id: str, ip: str, port: int, device_name: str = "A16EEN 
     request_key = secrets.token_urlsafe(32)
     outgoing = {
         "id": request_id, "peer_id": str(device_id), "peer_name": str(device_name)[:64],
-        "ip": str(ip), "port": int(port), "request_key": request_key, "status": "pending",
-        "created_at": time.time(),
+        "ip": str(ip), "port": int(port), "request_key": request_key,
+        "status": "pending", "mode": mode, "created_at": time.time(),
     }
     data["outgoing"] = [item for item in data["outgoing"] if item.get("peer_id") != str(device_id)]
     data["outgoing"].append(outgoing)
@@ -329,6 +389,7 @@ def request_pair(device_id: str, ip: str, port: int, device_name: str = "A16EEN 
                 "sender_id": data["device_id"],
                 "sender_name": data["device_name"],
                 "sender_port": server_port(),
+                "mode": mode,
             },
         )
     except Exception:
@@ -338,7 +399,8 @@ def request_pair(device_id: str, ip: str, port: int, device_name: str = "A16EEN 
         raise
     if not result.get("ok"):
         raise RuntimeError(str(result.get("error") or "The pairing request was not accepted."))
-    return {"ok": True, "request_id": request_id, "message": "Request sent. Waiting for approval."}
+    message = "Join request sent. Waiting for the host to approve." if mode == "join" else "Share request sent. Waiting for approval."
+    return {"ok": True, "request_id": request_id, "message": message}
 
 
 def handle_pair_request(payload: dict[str, Any], remote_ip: str) -> dict[str, Any]:
@@ -348,6 +410,11 @@ def handle_pair_request(payload: dict[str, Any], remote_ip: str) -> dict[str, An
     request_key = str(payload.get("request_key") or "")
     sender_id = str(payload.get("sender_id") or "")
     sender_name = str(payload.get("sender_name") or "A16EEN device")[:64]
+    mode = str(payload.get("mode") or "share").lower()
+    if mode not in ("share", "join"):
+        raise ValueError("The pairing mode is invalid.")
+    if mode == "join" and not local_session_state(None).get("active"):
+        raise ValueError("This device is not sharing media. Start Share before accepting Join requests.")
     try:
         sender_port = int(payload.get("sender_port", 0))
     except (TypeError, ValueError):
@@ -376,6 +443,7 @@ def handle_pair_request(payload: dict[str, Any], remote_ip: str) -> dict[str, An
             "ip": remote_ip,
             "port": sender_port,
             "request_key": request_key,
+            "mode": mode,
             "created_at": time.time(),
         })
         save_state(state)
@@ -408,12 +476,21 @@ def handle_pair_complete(payload: dict[str, Any], remote_ip: str) -> dict[str, A
             or int(request.get("port", 0)) != peer_port
         ):
             raise ValueError("The pairing confirmation came from a different device than the one requested.")
+        mode = str(request.get("mode") or "share")
+        expected_role = "receiver" if mode == "join" else "controller"
+        peer_role = str(payload.get("peer_role") or "controller")
+        if peer_role != expected_role:
+            raise ValueError("The pairing confirmation does not match the requested Share or Join mode.")
         state["peers"] = [peer for peer in state["peers"] if peer.get("id") != peer_id]
-        state["peers"].append({
+        peer = {
             "id": peer_id, "name": peer_name, "ip": remote_ip, "port": peer_port,
-            "token": token, "role": "controller", "receiver_id": peer_id,
-            "added_at": time.time(), "volume": 100,
-        })
+            "token": token, "role": peer_role, "added_at": time.time(),
+        }
+        if peer_role == "controller":
+            peer.update({"receiver_id": peer_id, "volume": 100})
+        else:
+            peer.update({"controller_id": peer_id, "volume": 100})
+        state["peers"].append(peer)
         state["outgoing"] = [item for item in state["outgoing"] if item.get("id") != request_id]
         save_state(state)
     return {"ok": True}
@@ -427,10 +504,14 @@ def accept_pairing(request_id: str) -> dict[str, Any]:
         if not pending:
             save_state(state)
             raise ValueError("That pairing request expired.")
+        mode = str(pending.get("mode") or "share")
+        if mode == "join" and not local_session_state(None).get("active"):
+            raise ValueError("Start sharing media before approving this Join request.")
         token = secrets.token_urlsafe(36)
         remote_ip = str(pending["ip"])
         remote_port = int(pending["port"])
         info = device_info(server_port())
+        requester_role = "receiver" if mode == "join" else "controller"
         callback = post_json(
             "http://" + remote_ip + ":" + str(remote_port) + "/v1/pair/complete",
             {
@@ -440,26 +521,32 @@ def accept_pairing(request_id: str) -> dict[str, Any]:
                 "peer_id": info["id"],
                 "peer_name": info["name"],
                 "peer_port": info["port"],
+                "peer_role": requester_role,
             },
         )
         if not callback.get("ok"):
             raise RuntimeError(str(callback.get("error") or "The other device did not receive the pairing approval."))
         state = read_state()
-        state["peers"] = [peer for peer in state["peers"] if peer.get("id") != pending["sender_id"]]
-        state["peers"].append({
+        local_role = "controller" if mode == "join" else "receiver"
+        peer = {
             "id": pending["sender_id"],
             "name": pending["sender_name"],
             "ip": remote_ip,
             "port": remote_port,
             "token": token,
-            "role": "receiver",
-            "controller_id": pending["sender_id"],
+            "role": local_role,
             "added_at": time.time(),
-            "volume": get_system_volume(),
-        })
+        }
+        if local_role == "controller":
+            peer.update({"receiver_id": pending["sender_id"], "volume": 100})
+        else:
+            peer.update({"controller_id": pending["sender_id"], "volume": get_system_volume()})
+        state["peers"] = [item for item in state["peers"] if item.get("id") != pending["sender_id"]]
+        state["peers"].append(peer)
         state["incoming"] = [item for item in state["incoming"] if item.get("id") != request_id]
         save_state(state)
-    return {"ok": True, "message": "Device paired. It can now sync media and control this device's volume."}
+    message = "Device joined your shared session." if mode == "join" else "Device paired. It can now sync media and control this device's volume."
+    return {"ok": True, "message": message}
 
 
 def handle_pair_rejected(payload: dict[str, Any], remote_ip: str) -> dict[str, Any]:
@@ -1327,7 +1414,7 @@ def main(argv: list[str]) -> None:
               "Usage:\n"
               "  a16een-audio-sync daemon\n"
               "  a16een-audio-sync status|discover|pending|peers\n"
-              "  a16een-audio-sync request ID IP PORT [DEVICE_NAME]\n"
+              "  a16een-audio-sync request ID IP PORT [DEVICE_NAME] [share|join]\n"
               "  a16een-audio-sync accept|reject REQUEST_ID\n"
               "  a16een-audio-sync share-current|share FILE|pick|stop\n"
               "  a16een-audio-sync pause|resume|toggle\n"
@@ -1341,21 +1428,33 @@ def main(argv: list[str]) -> None:
         emit(cli_status())
     if action == "discover":
         devices = discover_devices()
-        emit({"ok": True, "devices": devices})
+        share_count = sum(1 for item in devices if item.get("sharing"))
+        emit({
+            "ok": True,
+            "devices": devices,
+            "shares": share_count,
+            "message": str(share_count) + " active share(s) found." if share_count
+                else "No active shares found. Start Share on the other device, then refresh here.",
+        })
     if action == "pending":
         data = read_state()
         clean_expired_requests(data)
         save_state(data)
         emit({"ok": True, "requests": [
-            {"id": item["id"], "name": item["sender_name"], "ip": item["ip"]}
+            {"id": item["id"], "name": item["sender_name"], "ip": item["ip"],
+             "mode": item.get("mode", "share")}
             for item in data["incoming"]
         ]})
     if action == "peers":
         emit({"ok": True, "peers": list_peers()})
     if action == "request":
-        if len(args) not in (3, 4):
+        if len(args) not in (3, 4, 5):
             raise ValueError("Choose a discovered device to request.")
-        emit(request_pair(args[0], args[1], int(args[2]), args[3] if len(args) == 4 else "A16EEN device"))
+        emit(request_pair(
+            args[0], args[1], int(args[2]),
+            args[3] if len(args) >= 4 else "A16EEN device",
+            args[4] if len(args) == 5 else "share",
+        ))
     if action == "accept":
         if len(args) != 1:
             raise ValueError("A pairing request ID is required.")
