@@ -393,7 +393,9 @@ def get_json_retry(url: str, attempts: int = 3, timeout: float = 1.6) -> dict[st
 
 def device_info(port: int = HTTP_PORT) -> dict[str, Any]:
     state = read_state()
-    session = local_session_state(None)
+    # Keep the unauthenticated discovery/Join handshake cheap. MPV IPC status
+    # polling belongs in the authenticated session endpoint, not /v1/info.
+    session = state.get("session") if isinstance(state.get("session"), dict) else {}
     interfaces = local_ipv4_interfaces()
     return {
         "id": state["device_id"],
