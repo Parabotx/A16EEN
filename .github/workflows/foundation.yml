@@ -89,6 +89,15 @@ jobs:
           python3 tests/test_ai_assistant.py
           python3 -m py_compile scripts/a16een-audio-sync
           python3 tests/test_audio_sync.py
+          grep -Fq 'def discovery_broadcast_targets()' scripts/a16een-audio-sync
+          grep -Fq 'def discover_devices(timeout: float = 2.4)' scripts/a16een-audio-sync
+          grep -Fq 'systemctl --user restart a16een-audio-sync.service' scripts/a16een-audio-sync
+          grep -Fq 'if action == "join-ip"' scripts/a16een-audio-sync
+          grep -Fq 'function setMode(value)' quickshell/a16een/ui/AudioSyncPage.qml
+          grep -Fq 'function joinAddress()' quickshell/a16een/ui/AudioSyncPage.qml
+          grep -Fq 'text: "AVAILABLE SHARES"' quickshell/a16een/ui/AudioSyncPage.qml
+          grep -Fq 'text: "JOIN IP"' quickshell/a16een/ui/AudioSyncPage.qml
+          grep -Fq 'root.requests[0].mode === "join"' quickshell/a16een/ui/AudioSyncPrompt.qml
           grep -Fq 'a16een-audio-sync' scripts/install.sh
           grep -Fq 'AudioSyncPrompt {' quickshell/a16een/shell.qml
           grep -Fq 'AudioSyncPage.qml' quickshell/a16een/ui/ToolsPanel.qml
