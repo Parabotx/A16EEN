@@ -213,8 +213,14 @@ def get_json(url: str, token: str = "", timeout: float = 1.2) -> dict[str, Any]:
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             raw = response.read(MAX_JSON_BYTES + 1)
-    except (OSError, urllib.error.URLError, TimeoutError):
-        raise RuntimeError("Device is offline or not responding.")
+    except (OSError, urllib.error.URLError, TimeoutError) as error:
+        target = urllib.parse.urlparse(url)
+        endpoint = (target.hostname or "device") + (":" + str(target.port) if target.port else "")
+        reason = getattr(error, "reason", error)
+        raise RuntimeError(
+            "Could not connect to " + endpoint + ". Check that the host's Audio Sync service is running "
+            "and TCP port 43817 is reachable on the same Wi-Fi/LAN. (" + str(reason)[:160] + ")"
+        )
     if len(raw) > MAX_JSON_BYTES:
         raise RuntimeError("The remote device returned an oversized response.")
     try:
@@ -226,23 +232,9 @@ def get_json(url: str, token: str = "", timeout: float = 1.2) -> dict[str, Any]:
     return data
 
 
-def device_info(port: int = HTTP_PORT) -> dict[str, Any]:
-    state = read_state()
-    session = local_session_state(None)
-    return {
-        "id": state["device_id"],
-        "name": state["device_name"],
-        "port": int(port),
-        "version": APP_VERSION,
-        "kind": "a16een-audio-sync",
-        "sharing": bool(session.get("active")),
-        "session_title": str(session.get("title") or "")[:96] if session.get("active") else "",
-    }
-
-
-def discovery_broadcast_targets() -> list[str]:
-    """Return global and per-interface IPv4 broadcast destinations."""
-    targets = {"255.255.255.255", "239.255.83.16"}
+def local_ipv4_interfaces() -> list[dict[str, str]]:
+    """Return usable IPv4 addresses and broadcast targets on this desktop."""
+    excluded_prefixes = ("lo", "docker", "br-", "veth", "virbr", "podman", "cni")
     try:
         result = subprocess.run(
             ["ip", "-j", "-4", "addr", "show", "up"],
@@ -251,8 +243,13 @@ def discovery_broadcast_targets() -> list[str]:
         interfaces = json.loads(result.stdout or "[]") if result.returncode == 0 else []
     except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
         interfaces = []
+    output: list[dict[str, str]] = []
+    seen: set[str] = set()
     for interface in interfaces if isinstance(interfaces, list) else []:
-        if not isinstance(interface, dict) or interface.get("ifname") == "lo":
+        if not isinstance(interface, dict):
+            continue
+        name = str(interface.get("ifname") or "")
+        if not name or name.startswith(excluded_prefixes):
             continue
         flags = interface.get("flags") or []
         if flags and "UP" not in flags:
@@ -265,18 +262,161 @@ def discovery_broadcast_targets() -> list[str]:
             try:
                 local = ipaddress.ip_address(str(address.get("local") or ""))
                 prefix = int(address.get("prefixlen", 32))
-                network = ipaddress.ip_interface(f"{local}/{prefix}").network
             except (ValueError, TypeError):
                 continue
-            if local.is_loopback or local.is_link_local or local.is_multicast or prefix >= 31:
+            if (
+                local.version != 4 or not local.is_private or local.is_loopback
+                or local.is_link_local or local.is_multicast or local.is_unspecified
+                or prefix >= 31 or str(local) in seen
+            ):
                 continue
-            broadcast = str(address.get("broadcast") or network.broadcast_address)
+            seen.add(str(local))
+            broadcast = str(address.get("broadcast") or ipaddress.ip_interface(f"{local}/{prefix}").network.broadcast_address)
+            output.append({"name": name, "ip": str(local), "broadcast": broadcast})
+    if not output:
+        try:
+            candidates = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET, socket.SOCK_DGRAM)
+        except OSError:
+            candidates = []
+        for candidate in candidates:
+            raw_ip = candidate[4][0]
             try:
-                candidate = ipaddress.ip_address(broadcast)
+                address = ipaddress.ip_address(raw_ip)
             except ValueError:
                 continue
-            if candidate.version == 4 and not candidate.is_loopback and not candidate.is_multicast:
-                targets.add(str(candidate))
+            if address.is_private and not address.is_loopback and not address.is_link_local and raw_ip not in seen:
+                output.append({"name": "network", "ip": raw_ip, "broadcast": ""})
+                seen.add(raw_ip)
+    return output
+
+
+def local_ipv4_addresses() -> list[str]:
+    return [item["ip"] for item in local_ipv4_interfaces()]
+
+
+def wait_for_local_service(timeout: float = 0.35) -> dict[str, Any] | None:
+    try:
+        result = get_json("http://127.0.0.1:" + str(HTTP_PORT) + "/v1/health", timeout=timeout)
+        return result if result.get("ok") else None
+    except RuntimeError:
+        return None
+
+
+def ensure_network_service(timeout: float = 5.0) -> dict[str, Any]:
+    """Start/recover the per-user LAN listener before sharing or pairing."""
+    healthy = wait_for_local_service()
+    if healthy:
+        return healthy
+
+    systemctl = shutil.which("systemctl")
+    if systemctl:
+        try:
+            subprocess.run(
+                [systemctl, "--user", "start", "a16een-audio-sync.service"],
+                capture_output=True, text=True, timeout=4.0, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    deadline = time.monotonic() + min(max(timeout, 1.0), 7.0)
+    while time.monotonic() < deadline:
+        healthy = wait_for_local_service()
+        if healthy:
+            return healthy
+        time.sleep(0.2)
+
+    # A user service manager may not be available in minimal sessions. Start the
+    # exact same listener as a detached, user-owned process rather than showing
+    # a false "Live" state with no network endpoint.
+    if not systemctl:
+        ensure_dirs()
+        log_path = STATE_DIR / "audio-sync-daemon.log"
+        try:
+            with log_path.open("ab") as log:
+                subprocess.Popen(
+                    [sys.executable, str(Path(__file__).resolve()), "daemon"],
+                    stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                    start_new_session=True, close_fds=True,
+                )
+        except OSError:
+            pass
+        deadline = time.monotonic() + 2.5
+        while time.monotonic() < deadline:
+            healthy = wait_for_local_service()
+            if healthy:
+                return healthy
+            time.sleep(0.2)
+
+    raise RuntimeError(
+        "A16EEN's LAN service is not listening on TCP port " + str(HTTP_PORT)
+        + ". Start it with: systemctl --user restart a16een-audio-sync.service "
+        + "Then check: journalctl --user -u a16een-audio-sync.service -n 50"
+    )
+
+
+def parse_join_target(raw: str) -> tuple[str, int]:
+    value = str(raw or "").strip()
+    if not value:
+        raise ValueError("Enter the host IP address shown in its Share screen.")
+    if "://" in value:
+        parsed = urllib.parse.urlparse(value)
+        value = parsed.netloc or parsed.path
+    if value.startswith("[") and "]" in value:
+        host, remainder = value[1:].split("]", 1)
+        port = int(remainder[1:]) if remainder.startswith(":") else HTTP_PORT
+    elif value.count(":") == 1 and value.rsplit(":", 1)[1].isdigit():
+        host, port_text = value.rsplit(":", 1)
+        port = int(port_text)
+    else:
+        host, port = value, HTTP_PORT
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        raise ValueError("Enter a valid IPv4 address, optionally followed by :43817.")
+    if address.version != 4 or not safe_peer_ip(host):
+        raise ValueError("Use the host's private IPv4 address from its Share screen.")
+    if not 1024 <= int(port) <= 65535:
+        raise ValueError("The Audio Sync port must be between 1024 and 65535.")
+    return str(address), int(port)
+
+
+def get_json_retry(url: str, attempts: int = 3, timeout: float = 1.6) -> dict[str, Any]:
+    last_error = "The device did not respond."
+    for attempt in range(max(1, min(int(attempts), 4))):
+        try:
+            return get_json(url, timeout=timeout)
+        except RuntimeError as error:
+            last_error = str(error)
+            if attempt + 1 < attempts:
+                time.sleep(0.25 * (attempt + 1))
+    raise RuntimeError(last_error)
+
+
+def device_info(port: int = HTTP_PORT) -> dict[str, Any]:
+    state = read_state()
+    session = local_session_state(None)
+    return {
+        "id": state["device_id"],
+        "name": state["device_name"],
+        "port": int(port),
+        "addresses": local_ipv4_addresses(),
+        "version": APP_VERSION,
+        "kind": "a16een-audio-sync",
+        "sharing": bool(session.get("active")),
+        "session_title": str(session.get("title") or "")[:96] if session.get("active") else "",
+    }
+
+
+def discovery_broadcast_targets() -> list[str]:
+    """Return global, multicast and per-interface IPv4 broadcast destinations."""
+    targets = {"255.255.255.255", "239.255.83.16"}
+    for interface in local_ipv4_interfaces():
+        try:
+            broadcast = ipaddress.ip_address(interface.get("broadcast") or "")
+        except ValueError:
+            continue
+        if broadcast.version == 4 and not broadcast.is_loopback and not broadcast.is_multicast:
+            targets.add(str(broadcast))
     return ["255.255.255.255", "239.255.83.16"] + sorted(
         target for target in targets if target not in ("255.255.255.255", "239.255.83.16")
     )
@@ -362,6 +502,7 @@ def peer_by_token(data: dict[str, Any], token: str) -> dict[str, Any] | None:
 def request_pair(
     device_id: str, ip: str, port: int, device_name: str = "A16EEN device", mode: str = "share"
 ) -> dict[str, Any]:
+    ensure_network_service()
     mode = str(mode or "share").lower()
     if mode not in ("share", "join"):
         raise ValueError("Choose Share or Join when connecting.")
@@ -778,6 +919,7 @@ def stop_managed_player() -> None:
 
 
 def start_share(source: str, managed: bool = False) -> dict[str, Any]:
+    ensure_network_service()
     if managed:
         kind, normalized = normalize_media(source)
         if kind != "file":
@@ -1133,6 +1275,12 @@ class AudioSyncHandler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/v1/health":
+            self.send_json(200, {
+                "ok": True, "service": "a16een-audio-sync",
+                "port": int(self.server.server_port), "version": APP_VERSION,
+            })
+            return
         if parsed.path == "/v1/info":
             self.send_json(200, {"ok": True, "device": device_info(self.server.server_port)})
             return
@@ -1443,18 +1591,31 @@ def main(argv: list[str]) -> None:
                 else "No active shares found. Start Share on the other device, then refresh here.",
         })
     if action == "join-ip":
-        if len(args) != 1 or not safe_peer_ip(args[0]):
-            raise ValueError("Enter the private LAN IP address of the device that is sharing.")
-        remote = get_json("http://" + args[0] + ":" + str(HTTP_PORT) + "/v1/info", timeout=1.0)
+        if len(args) != 1:
+            raise ValueError("Enter the host IP address shown in its Share screen.")
+        ensure_network_service()
+        host_ip, requested_port = parse_join_target(args[0])
+        try:
+            remote = get_json_retry(
+                "http://" + host_ip + ":" + str(requested_port) + "/v1/info",
+                attempts=3, timeout=1.8,
+            )
+        except RuntimeError as error:
+            raise RuntimeError(
+                "Can't reach " + host_ip + ":" + str(requested_port) + ". On the sharing computer, "
+                "confirm Audio Sync shows this same IP and port, then allow TCP "
+                + str(requested_port) + " through its firewall. Details: " + str(error)
+            )
         device = remote.get("device") if remote.get("ok") else None
         if not isinstance(device, dict) or device.get("kind") != "a16een-audio-sync":
-            raise RuntimeError("No A16EEN Audio Sync service answered at that address.")
+            raise RuntimeError("That address answered, but it is not an A16EEN Audio Sync host.")
         if str(device.get("id") or "") == str(read_state()["device_id"]):
             raise ValueError("That address belongs to this device.")
         if not device.get("sharing"):
-            raise ValueError("That device is online but is not sharing. Start Share there first.")
+            raise ValueError("That device is online but is not sharing. Press Share on the host first.")
+        actual_port = int(device.get("port") or requested_port)
         emit(request_pair(
-            str(device["id"]), args[0], int(device.get("port", HTTP_PORT)),
+            str(device["id"]), host_ip, actual_port,
             str(device.get("name") or "A16EEN device"), "join",
         ))
     if action == "pending":
