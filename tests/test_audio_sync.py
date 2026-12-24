@@ -366,4 +366,30 @@ with tempfile.TemporaryDirectory() as temporary:
     assert joining_peer["role"] == "receiver"
     assert joining_peer["controller_id"] == "3" * 32
 
+
+    # Joining by IP bypasses discovery broadcasts while still requiring an active, valid share.
+    manual_device = {
+        "id": "2" * 32, "name": "Office Display", "port": 43817,
+        "kind": "a16een-audio-sync", "sharing": True,
+    }
+    with mock.patch.object(audio, "get_json", return_value={"ok": True, "device": manual_device}), \\
+         mock.patch.object(audio, "request_pair", return_value={"ok": True, "message": "Join request sent."}) as pair, \\
+         mock.patch.object(audio, "emit", side_effect=SystemExit):
+        try:
+            audio.main(["join-ip", "192.168.42.40"])
+        except SystemExit:
+            pass
+    pair.assert_called_once_with(
+        "2" * 32, "192.168.42.40", 43817, "Office Display", "join"
+    )
+
+    with mock.patch.object(audio, "get_json", return_value={
+        "ok": True, "device": dict(manual_device, sharing=False)
+    }):
+        try:
+            audio.main(["join-ip", "192.168.42.40"])
+            raise AssertionError("joining by IP must require an active share")
+        except ValueError as error:
+            assert "not sharing" in str(error)
+
 print("A16EEN Audio Sync protocol and security tests passed.")
