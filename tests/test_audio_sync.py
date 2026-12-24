@@ -240,6 +240,18 @@ with tempfile.TemporaryDirectory() as temporary:
     assert audio.target_playback_position({"position": 9, "paused": True, "server_time": 50}, 0, 99) == 9
 
 
+    # Device discovery metadata must not block on MPV IPC.
+    metadata_state = audio.new_state()
+    metadata_state["session"] = {
+        "active": True, "title": "Studio Mix", "id": "a" * 32,
+    }
+    audio.save_state(metadata_state)
+    with mock.patch.object(audio, "local_session_state", side_effect=AssertionError("device info must not poll MPV")):
+        metadata = audio.device_info()
+    assert metadata["sharing"] is True and metadata["session_title"] == "Studio Mix"
+    assert metadata["port"] == audio.HTTP_PORT
+    audio.save_state(audio.new_state())
+
     # Discovery targets include the directed broadcast for each active LAN interface.
     interface_data = [
         {
