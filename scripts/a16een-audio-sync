@@ -215,11 +215,12 @@ def get_json(url: str, token: str = "", timeout: float = 1.2) -> dict[str, Any]:
             raw = response.read(MAX_JSON_BYTES + 1)
     except (OSError, urllib.error.URLError, TimeoutError) as error:
         target = urllib.parse.urlparse(url)
-        endpoint = (target.hostname or "device") + (":" + str(target.port) if target.port else "")
+        port = target.port or HTTP_PORT
+        endpoint = (target.hostname or "device") + ":" + str(port)
         reason = getattr(error, "reason", error)
         raise RuntimeError(
             "Could not connect to " + endpoint + ". Check that the host's Audio Sync service is running "
-            "and TCP port 43817 is reachable on the same Wi-Fi/LAN. (" + str(reason)[:160] + ")"
+            "and TCP port " + str(port) + " is reachable on the same Wi-Fi/LAN. (" + str(reason)[:160] + ")"
         )
     if len(raw) > MAX_JSON_BYTES:
         raise RuntimeError("The remote device returned an oversized response.")
@@ -310,47 +311,45 @@ def ensure_network_service(timeout: float = 5.0) -> dict[str, Any]:
 
     systemctl = shutil.which("systemctl")
     if systemctl:
-        try:
-            subprocess.run(
-                [systemctl, "--user", "start", "a16een-audio-sync.service"],
-                capture_output=True, text=True, timeout=4.0, check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+        for verb in ("start", "restart"):
+            try:
+                subprocess.run(
+                    [systemctl, "--user", verb, "a16een-audio-sync.service"],
+                    capture_output=True, text=True, timeout=4.0, check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            deadline = time.monotonic() + min(max(timeout / 2.0, 1.0), 3.0)
+            while time.monotonic() < deadline:
+                healthy = wait_for_local_service()
+                if healthy:
+                    return healthy
+                time.sleep(0.2)
 
-    deadline = time.monotonic() + min(max(timeout, 1.0), 7.0)
+    # A user service manager may not be available in minimal sessions, or the
+    # unit may be broken. Start the same listener as a detached user process.
+    ensure_dirs()
+    log_path = STATE_DIR / "audio-sync-daemon.log"
+    try:
+        with log_path.open("ab") as log:
+            subprocess.Popen(
+                [sys.executable, str(Path(__file__).resolve()), "daemon"],
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                start_new_session=True, close_fds=True,
+            )
+    except OSError:
+        pass
+    deadline = time.monotonic() + 2.5
     while time.monotonic() < deadline:
         healthy = wait_for_local_service()
         if healthy:
             return healthy
         time.sleep(0.2)
 
-    # A user service manager may not be available in minimal sessions. Start the
-    # exact same listener as a detached, user-owned process rather than showing
-    # a false "Live" state with no network endpoint.
-    if not systemctl:
-        ensure_dirs()
-        log_path = STATE_DIR / "audio-sync-daemon.log"
-        try:
-            with log_path.open("ab") as log:
-                subprocess.Popen(
-                    [sys.executable, str(Path(__file__).resolve()), "daemon"],
-                    stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                    start_new_session=True, close_fds=True,
-                )
-        except OSError:
-            pass
-        deadline = time.monotonic() + 2.5
-        while time.monotonic() < deadline:
-            healthy = wait_for_local_service()
-            if healthy:
-                return healthy
-            time.sleep(0.2)
-
     raise RuntimeError(
         "A16EEN's LAN service is not listening on TCP port " + str(HTTP_PORT)
-        + ". Start it with: systemctl --user restart a16een-audio-sync.service "
-        + "Then check: journalctl --user -u a16een-audio-sync.service -n 50"
+        + ". Check: systemctl --user status a16een-audio-sync.service; "
+        + "journalctl --user -u a16een-audio-sync.service -n 50"
     )
 
 
@@ -1581,6 +1580,7 @@ def main(argv: list[str]) -> None:
     if action == "status":
         emit(cli_status())
     if action == "discover":
+        ensure_network_service()
         devices = discover_devices()
         share_count = sum(1 for item in devices if item.get("sharing"))
         emit({
