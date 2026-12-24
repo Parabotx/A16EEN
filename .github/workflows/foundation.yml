@@ -116,6 +116,7 @@ jobs:
           grep -Fq 'SystemControlsPage.qml' quickshell/a16een/ui/QuickToolsPage.qml
           ! grep -Fq 'font.tabularNumbers' quickshell/a16een/ui/SystemControlsPage.qml
           grep -Fq '["system-controls", "updates", "app-locker", "sessions"]' quickshell/a16een/shell.qml
+          grep -Fq '["calculator", "monitor", "stash", "data-meter", "screen-time", "reflection", "audio-sync", "ai"]' quickshell/a16een/shell.qml
           grep -Fq 'id: "reflection"' quickshell/a16een/ui/ToolsPanel.qml
           grep -Fq 'ReflectionPage.qml' quickshell/a16een/ui/ToolsPanel.qml
           grep -Fq 'ReflectionPrompt {' quickshell/a16een/shell.qml
