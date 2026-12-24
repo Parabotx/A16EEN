@@ -309,8 +309,8 @@ with tempfile.TemporaryDirectory() as temporary:
         timeout=audio.socket.timeout,
         socket=lambda *args: fake_udp,
     )
-    with mock.patch.object(audio, "get_json", return_value={"ok": True}), \\
-         mock.patch.object(audio, "discovery_broadcast_targets", return_value=["192.168.42.255"]), \\
+    with mock.patch.object(audio, "get_json", return_value={"ok": True}), \
+         mock.patch.object(audio, "discovery_broadcast_targets", return_value=["192.168.42.255"]), \
          mock.patch.object(audio, "socket", fake_socket_api):
         discovered = audio.discover_devices(timeout=0.2)
     assert len(discovered) == 1
@@ -338,7 +338,7 @@ with tempfile.TemporaryDirectory() as temporary:
     assert audio.read_state()["incoming"][0]["mode"] == "join"
 
     # When the host approves Join, the host remains controller and the joiner is a receiver.
-    with mock.patch.object(audio, "local_session_state", return_value={"active": True, "title": "Now playing"}), \\
+    with mock.patch.object(audio, "local_session_state", return_value={"active": True, "title": "Now playing"}), \
          mock.patch.object(audio, "post_json", return_value={"ok": True}) as join_callback:
         join_accepted = audio.accept_pairing("6" * 32)
     assert join_accepted["ok"]
@@ -372,8 +372,8 @@ with tempfile.TemporaryDirectory() as temporary:
         "id": "2" * 32, "name": "Office Display", "port": 43817,
         "kind": "a16een-audio-sync", "sharing": True,
     }
-    with mock.patch.object(audio, "get_json", return_value={"ok": True, "device": manual_device}), \\
-         mock.patch.object(audio, "request_pair", return_value={"ok": True, "message": "Join request sent."}) as pair, \\
+    with mock.patch.object(audio, "get_json", return_value={"ok": True, "device": manual_device}), \
+         mock.patch.object(audio, "request_pair", return_value={"ok": True, "message": "Join request sent."}) as pair, \
          mock.patch.object(audio, "emit", side_effect=SystemExit):
         try:
             audio.main(["join-ip", "192.168.42.40"])
