@@ -1305,7 +1305,12 @@ def discovery_loop(port_provider) -> None:
         udp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             udp.bind(("", DISCOVERY_PORT))
-        except OSError:
+        except OSError as error:
+            print(
+                "A16EEN Audio Sync discovery could not bind UDP port "
+                + str(DISCOVERY_PORT) + ": " + str(error),
+                file=sys.stderr, flush=True,
+            )
             return
         try:
             group = socket.inet_aton("239.255.83.16") + socket.inet_aton("0.0.0.0")
@@ -1414,6 +1419,7 @@ def main(argv: list[str]) -> None:
               "Usage:\n"
               "  a16een-audio-sync daemon\n"
               "  a16een-audio-sync status|discover|pending|peers\n"
+              "  a16een-audio-sync join-ip IP_ADDRESS\n"
               "  a16een-audio-sync request ID IP PORT [DEVICE_NAME] [share|join]\n"
               "  a16een-audio-sync accept|reject REQUEST_ID\n"
               "  a16een-audio-sync share-current|share FILE|pick|stop\n"
@@ -1436,6 +1442,21 @@ def main(argv: list[str]) -> None:
             "message": str(share_count) + " active share(s) found." if share_count
                 else "No active shares found. Start Share on the other device, then refresh here.",
         })
+    if action == "join-ip":
+        if len(args) != 1 or not safe_peer_ip(args[0]):
+            raise ValueError("Enter the private LAN IP address of the device that is sharing.")
+        remote = get_json("http://" + args[0] + ":" + str(HTTP_PORT) + "/v1/info", timeout=1.0)
+        device = remote.get("device") if remote.get("ok") else None
+        if not isinstance(device, dict) or device.get("kind") != "a16een-audio-sync":
+            raise RuntimeError("No A16EEN Audio Sync service answered at that address.")
+        if str(device.get("id") or "") == str(read_state()["device_id"]):
+            raise ValueError("That address belongs to this device.")
+        if not device.get("sharing"):
+            raise ValueError("That device is online but is not sharing. Start Share there first.")
+        emit(request_pair(
+            str(device["id"]), args[0], int(device.get("port", HTTP_PORT)),
+            str(device.get("name") or "A16EEN device"), "join",
+        ))
     if action == "pending":
         data = read_state()
         clean_expired_requests(data)
