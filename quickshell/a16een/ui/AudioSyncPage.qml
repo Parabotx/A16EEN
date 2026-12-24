@@ -4,6 +4,7 @@ import Quickshell.Io
 
 Item {
     id: root
+    anchors.fill: parent
 
     property var palette: null
     property bool active: false
@@ -215,15 +216,18 @@ Item {
     }
 
     Flickable {
+        id: pageFlick
         anchors.fill: parent
-        contentWidth: width
-        contentHeight: contentColumn.implicitHeight
+        contentWidth: pageFlick.width
+        contentHeight: Math.max(pageFlick.height, contentColumn.implicitHeight)
         clip: true
         boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.VerticalFlick
 
         Column {
             id: contentColumn
-            width: parent.width
+            width: pageFlick.width
+            height: implicitHeight
             spacing: 9
 
             Row {
