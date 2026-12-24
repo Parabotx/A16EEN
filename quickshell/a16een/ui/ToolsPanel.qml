@@ -1642,13 +1642,26 @@ PanelWindow {
                     onLoaded: {
                         if (item) {
                             item.palette = activePopupCardStyle
-                            item.active = true
+                            item.active = root.opened && root.page === "audio-sync"
                         }
                     }
                     onActiveChanged: {
                         if (item)
-                            item.active = active
+                            item.active = active && root.opened && root.page === "audio-sync"
                     }
+                    onStatusChanged: {
+                        if (status === Loader.Error)
+                            console.error("A16EEN Audio Sync page failed to load.")
+                    }
+                }
+
+                Text {
+                    visible: root.page === "audio-sync" && audioSyncPageLoader.status === Loader.Error
+                    width: parent.width
+                    text: "Audio Sync could not be loaded. Restart the A16EEN shell and check its QML log."
+                    color: activePopupCardStyle.dangerColor
+                    font.pixelSize: 8
+                    wrapMode: Text.Wrap
                 }
 
                 GridView {

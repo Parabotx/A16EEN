@@ -102,6 +102,9 @@ jobs:
           grep -Fq 'visible: root.mode === "share" && !!(root.localSession && root.localSession.active) && root.peers.length === 0' quickshell/a16een/ui/AudioSyncPage.qml
           grep -Fq 'text: "SHARE ADDRESS"' quickshell/a16een/ui/AudioSyncPage.qml
           grep -Fq 'text: "Host IP or IP:port"' quickshell/a16een/ui/AudioSyncPage.qml
+          grep -Fq 'anchors.fill: parent' quickshell/a16een/ui/AudioSyncPage.qml
+          grep -Fq 'contentHeight: Math.max(pageFlick.height, contentColumn.implicitHeight)' quickshell/a16een/ui/AudioSyncPage.qml
+          grep -Fq 'status === Loader.Error' quickshell/a16een/ui/ToolsPanel.qml
           ! grep -Fq 'OPEN MEDIA' quickshell/a16een/ui/AudioSyncPage.qml
           grep -Fq 'def discovery_broadcast_targets()' scripts/a16een-audio-sync
           grep -Fq 'def discover_devices(timeout: float = 2.4)' scripts/a16een-audio-sync
