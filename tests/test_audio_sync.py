@@ -163,6 +163,11 @@ with tempfile.TemporaryDirectory() as temporary:
     base = "http://127.0.0.1:" + str(server.server_port)
 
     request = urllib.request.Request(base + "/v1/state", headers={"Authorization": "Bearer " + "t" * 48})
+    with urllib.request.urlopen(base + "/v1/health", timeout=2) as response:
+        health = json.loads(response.read())
+    assert health["ok"] and health["service"] == "a16een-audio-sync"
+    assert health["port"] == server.server_port
+
     with urllib.request.urlopen(request, timeout=2) as response:
         data = json.loads(response.read())
     assert data["ok"] and data["session"]["active"]
@@ -235,6 +240,18 @@ with tempfile.TemporaryDirectory() as temporary:
     assert audio.target_playback_position({"position": 9, "paused": True, "server_time": 50}, 0, 99) == 9
 
 
+    # Device discovery metadata must not block on MPV IPC.
+    metadata_state = audio.new_state()
+    metadata_state["session"] = {
+        "active": True, "title": "Studio Mix", "id": "a" * 32,
+    }
+    audio.save_state(metadata_state)
+    with mock.patch.object(audio, "local_session_state", side_effect=AssertionError("device info must not poll MPV")):
+        metadata = audio.device_info()
+    assert metadata["sharing"] is True and metadata["session_title"] == "Studio Mix"
+    assert metadata["port"] == audio.HTTP_PORT
+    audio.save_state(audio.new_state())
+
     # Discovery targets include the directed broadcast for each active LAN interface.
     interface_data = [
         {
@@ -265,6 +282,32 @@ with tempfile.TemporaryDirectory() as temporary:
     assert "255.255.255.255" in targets and "239.255.83.16" in targets
     assert "192.168.42.255" in targets and "10.20.0.255" in targets
     assert "127.255.255.255" not in targets
+    with mock.patch.object(audio.subprocess, "run", return_value=ip_result):
+        interfaces = audio.local_ipv4_interfaces()
+    assert [item["ip"] for item in interfaces] == ["192.168.42.15", "10.20.0.5"]
+    assert interfaces[0]["name"] == "wlan0" and interfaces[0]["broadcast"] == "192.168.42.255"
+
+    # Share addresses shown in the UI may be entered with or without the port.
+    assert audio.parse_join_target("192.168.42.21") == ("192.168.42.21", 43817)
+    assert audio.parse_join_target("192.168.42.21:43817") == ("192.168.42.21", 43817)
+    assert audio.parse_join_target("http://192.168.42.21:45000") == ("192.168.42.21", 45000)
+    for invalid_target in ("example.com", "8.8.8.8", "192.168.42.21:80", ""):
+        try:
+            audio.parse_join_target(invalid_target)
+            raise AssertionError("invalid LAN join targets must be rejected")
+        except ValueError:
+            pass
+
+    # Sharing and joining recover the per-user LAN listener when it is stopped.
+    healthy = {"ok": True, "service": "a16een-audio-sync", "port": 43817}
+    with mock.patch.object(audio, "wait_for_local_service", side_effect=[None, healthy]), \
+         mock.patch.object(audio.shutil, "which", return_value="/usr/bin/systemctl"), \
+         mock.patch.object(audio.subprocess, "run") as start_unit:
+        assert audio.ensure_network_service() == healthy
+    start_unit.assert_called_once_with(
+        ["/usr/bin/systemctl", "--user", "start", "a16een-audio-sync.service"],
+        capture_output=True, text=True, timeout=4.0, check=False,
+    )
 
     # Discovery verifies the local service and receives remote active-share beacons.
     discovery_state = audio.new_state()
@@ -373,7 +416,8 @@ with tempfile.TemporaryDirectory() as temporary:
         "id": "2" * 32, "name": "Office Display", "port": 43817,
         "kind": "a16een-audio-sync", "sharing": True,
     }
-    with mock.patch.object(audio, "get_json", return_value={"ok": True, "device": manual_device}), \
+    with mock.patch.object(audio, "ensure_network_service", return_value={"ok": True}), \
+         mock.patch.object(audio, "get_json", return_value={"ok": True, "device": manual_device}), \
          mock.patch.object(audio, "request_pair", return_value={"ok": True, "message": "Join request sent."}) as pair, \
          mock.patch.object(audio, "emit", side_effect=SystemExit):
         try:
@@ -384,9 +428,10 @@ with tempfile.TemporaryDirectory() as temporary:
         "2" * 32, "192.168.42.40", 43817, "Office Display", "join"
     )
 
-    with mock.patch.object(audio, "get_json", return_value={
-        "ok": True, "device": dict(manual_device, sharing=False)
-    }):
+    with mock.patch.object(audio, "ensure_network_service", return_value={"ok": True}), \
+         mock.patch.object(audio, "get_json", return_value={
+             "ok": True, "device": dict(manual_device, sharing=False)
+         }):
         try:
             audio.main(["join-ip", "192.168.42.40"])
             raise AssertionError("joining by IP must require an active share")

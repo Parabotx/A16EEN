@@ -89,6 +89,20 @@ jobs:
           python3 tests/test_ai_assistant.py
           python3 -m py_compile scripts/a16een-audio-sync
           python3 tests/test_audio_sync.py
+          grep -Fq 'def ensure_network_service(' scripts/a16een-audio-sync
+          grep -Fq 'def parse_join_target(' scripts/a16een-audio-sync
+          grep -Fq 'parsed.path == "/v1/health"' scripts/a16een-audio-sync
+          grep -Fq '"interfaces": interfaces' scripts/a16een-audio-sync
+          grep -Fq 'if action == "join-ip"' scripts/a16een-audio-sync
+          grep -Fq 'port port=43817 protocol=tcp accept' scripts/install.sh
+          grep -Fq 'port port=43818 protocol=udp accept' scripts/install.sh
+          grep -Fq 'text: "Ready to share"' quickshell/a16een/ui/AudioSyncPage.qml
+          grep -Fq 'text: root.busy ? "STARTING…" : "SHARE"' quickshell/a16een/ui/AudioSyncPage.qml
+          grep -Fq 'text: "No device connected"' quickshell/a16een/ui/AudioSyncPage.qml
+          grep -Fq 'visible: root.mode === "share" && !!(root.localSession && root.localSession.active) && root.peers.length === 0' quickshell/a16een/ui/AudioSyncPage.qml
+          grep -Fq 'text: "SHARE ADDRESS"' quickshell/a16een/ui/AudioSyncPage.qml
+          grep -Fq 'text: "Host IP or IP:port"' quickshell/a16een/ui/AudioSyncPage.qml
+          ! grep -Fq 'OPEN MEDIA' quickshell/a16een/ui/AudioSyncPage.qml
           grep -Fq 'def discovery_broadcast_targets()' scripts/a16een-audio-sync
           grep -Fq 'def discover_devices(timeout: float = 2.4)' scripts/a16een-audio-sync
           grep -Fq 'systemctl --user restart a16een-audio-sync.service' scripts/a16een-audio-sync
@@ -96,7 +110,7 @@ jobs:
           grep -Fq 'function setMode(value)' quickshell/a16een/ui/AudioSyncPage.qml
           grep -Fq 'function joinAddress()' quickshell/a16een/ui/AudioSyncPage.qml
           grep -Fq 'text: "AVAILABLE SHARES"' quickshell/a16een/ui/AudioSyncPage.qml
-          grep -Fq 'text: "JOIN IP"' quickshell/a16een/ui/AudioSyncPage.qml
+          grep -Fq '"JOIN IP"' quickshell/a16een/ui/AudioSyncPage.qml
           grep -Fq 'root.requests[0].mode === "join"' quickshell/a16een/ui/AudioSyncPrompt.qml
           grep -Fq 'a16een-audio-sync' scripts/install.sh
           grep -Fq 'AudioSyncPrompt {' quickshell/a16een/shell.qml

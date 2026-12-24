@@ -19,6 +19,9 @@ Item {
     property bool hasScanned: false
     property string discoveryMessage: ""
     property string manualAddress: ""
+    property var localAddresses: []
+    property var networkInterfaces: []
+    property int localPort: 43817
     property int lastDiscoverAt: 0
 
     readonly property color textColor: root.palette && root.palette.textColor ? root.palette.textColor : "#191919"
@@ -104,16 +107,6 @@ Item {
         root.runAction(["volume", String(peerId), String(Math.max(0, Math.min(100, Math.round(percent))))])
     }
 
-    function handlePick(raw) {
-        const result = root.parseJson(raw, ({}))
-        if (result.ok && result.path)
-            root.runAction(["share", String(result.path)])
-        else if (result.cancelled)
-            root.statusMessage = ""
-        else
-            root.statusMessage = String(result.error || "Could not open media.")
-    }
-
     onActiveChanged: {
         if (root.active)
             root.refreshStatus()
@@ -130,6 +123,11 @@ Item {
                     const previousRequests = root.outgoingRequests.slice()
                     root.peers = Array.isArray(result.peers) ? result.peers : []
                     root.outgoingRequests = Array.isArray(result.outgoing) ? result.outgoing : []
+                    root.localAddresses = result.device && Array.isArray(result.device.addresses)
+                        ? result.device.addresses : []
+                    root.networkInterfaces = result.device && Array.isArray(result.device.interfaces)
+                        ? result.device.interfaces : []
+                    root.localPort = Number(result.device && result.device.port ? result.device.port : 43817)
                     root.localSession = result.session || ({})
                     root.following = result.following || null
                     const rejected = root.outgoingRequests.find(item => item.status === "rejected")
@@ -208,22 +206,6 @@ Item {
         }
     }
 
-    Process {
-        id: pickerProcess
-        command: ["a16een-audio-sync", "pick"]
-        running: false
-        stdout: StdioCollector {
-            onStreamFinished: root.handlePick(String(text || "{}"))
-        }
-        stderr: StdioCollector {
-            onStreamFinished: {
-                const detail = String(text || "").trim()
-                if (detail.length)
-                    root.statusMessage = detail
-            }
-        }
-    }
-
     Timer {
         // Keep pairing and playback state current without repeatedly rescanning the LAN.
         interval: 2200
@@ -296,26 +278,28 @@ Item {
 
             Rectangle {
                 width: parent.width
-                height: 100
-                radius: 12
+                height: root.mode === "join" ? 174
+                    : ((root.localSession && root.localSession.active) ? 82 : 156)
+                radius: 14
                 color: root.subtleColor
                 border.width: 1
                 border.color: root.borderColor
 
                 Column {
                     anchors.fill: parent
-                    anchors.margins: 10
-                    spacing: 7
+                    anchors.margins: 13
+                    spacing: 8
 
-                    Row {
+                    Column {
                         width: parent.width
-                        height: 26
-                        spacing: 7
+                        visible: root.mode === "share" && !(root.localSession && root.localSession.active)
+                        spacing: 6
 
                         Rectangle {
-                            width: 27
-                            height: 27
-                            radius: 8
+                            width: 38
+                            height: 38
+                            radius: 12
+                            anchors.horizontalCenter: parent.horizontalCenter
                             color: root.surfaceColor
                             border.width: 1
                             border.color: root.borderColor
@@ -323,58 +307,43 @@ Item {
                                 anchors.centerIn: parent
                                 text: "♫"
                                 color: root.iconColor
-                                font.pixelSize: 15
+                                font.pixelSize: 20
                             }
                         }
 
-                        Column {
-                            width: parent.width - 34
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: 2
-                            Text {
-                                width: parent.width
-                                text: root.following ? "SYNCED TO " + String(root.following.host_name || "DEVICE").toUpperCase()
-                                    : (root.localSession && root.localSession.active ? "SHARING" : (root.mode === "join" ? "JOIN A SHARE" : "AUDIO SYNC"))
-                                color: root.mutedColor
-                                font.pixelSize: 7
-                                font.weight: Font.DemiBold
-                                font.letterSpacing: 0.7
-                                elide: Text.ElideRight
-                            }
-                            Text {
-                                width: parent.width
-                                text: root.mode === "join" && !root.following ? "Find a live media share" : root.sessionTitle
-                                color: root.textColor
-                                font.pixelSize: 10
-                                font.weight: Font.DemiBold
-                                elide: Text.ElideRight
-                            }
+                        Text {
+                            width: parent.width
+                            text: "Ready to share"
+                            color: root.textColor
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                            horizontalAlignment: Text.AlignHCenter
                         }
-                    }
 
-                    Row {
-                        width: parent.width
-                        height: 30
-                        spacing: 6
-                        visible: root.mode === "share"
+                        Text {
+                            width: parent.width
+                            text: "Start sharing the media currently playing in MPV."
+                            color: root.secondaryColor
+                            font.pixelSize: 8
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.Wrap
+                        }
 
                         Rectangle {
-                            width: (parent.width - 6) / 2
-                            height: 29
-                            radius: 8
-                            color: shareCurrentMouse.containsMouse ? root.hoverColor : root.surfaceColor
-                            border.width: 1
-                            border.color: root.borderColor
+                            width: parent.width
+                            height: 39
+                            radius: 10
+                            color: shareButtonMouse.containsMouse ? Qt.darker(root.accentColor, 1.06) : root.accentColor
                             Text {
                                 anchors.centerIn: parent
-                                text: "SHARE CURRENT"
-                                color: root.textColor
-                                font.pixelSize: 7
+                                text: root.busy ? "STARTING…" : "SHARE"
+                                color: "#FFFFFF"
+                                font.pixelSize: 9
                                 font.weight: Font.DemiBold
-                                font.letterSpacing: 0.3
+                                font.letterSpacing: 0.8
                             }
                             MouseArea {
-                                id: shareCurrentMouse
+                                id: shareButtonMouse
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
@@ -382,61 +351,171 @@ Item {
                                 onClicked: root.runAction(["share-current"])
                             }
                         }
-
-                        Rectangle {
-                            width: (parent.width - 6) / 2
-                            height: 29
-                            radius: 8
-                            color: openMediaMouse.containsMouse ? root.hoverColor : root.surfaceColor
-                            border.width: 1
-                            border.color: root.borderColor
-                            Text {
-                                anchors.centerIn: parent
-                                text: "OPEN MEDIA"
-                                color: root.textColor
-                                font.pixelSize: 7
-                                font.weight: Font.DemiBold
-                                font.letterSpacing: 0.3
-                            }
-                            MouseArea {
-                                id: openMediaMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                enabled: !root.busy && !root.following
-                                onClicked: pickerProcess.running = true
-                            }
-                        }
                     }
 
-                    Row {
+                    Column {
                         width: parent.width
-                        height: 30
-                        spacing: 7
-                        visible: root.mode === "join"
+                        visible: root.mode === "share" && !!(root.localSession && root.localSession.active)
+                        spacing: 6
+
+                        Row {
+                            width: parent.width
+                            spacing: 7
+                            Rectangle {
+                                width: 7
+                                height: 7
+                                radius: 4
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: "#4DAA79"
+                            }
+                            Text {
+                                text: "LIVE SHARE"
+                                color: root.accentColor
+                                font.pixelSize: 8
+                                font.weight: Font.DemiBold
+                                font.letterSpacing: 0.7
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                            Item { width: 1; height: 1 }
+                            Text {
+                                text: root.sessionTitle
+                                color: root.textColor
+                                font.pixelSize: 8
+                                font.weight: Font.DemiBold
+                                elide: Text.ElideRight
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                        }
 
                         Text {
-                            width: parent.width - 78
-                            text: "Scan this Wi-Fi for active shares"
+                            width: parent.width
+                            text: "Your media is ready for other A16EEN devices to join."
                             color: root.secondaryColor
-                            font.pixelSize: 7
-                            elide: Text.ElideRight
-                            anchors.verticalCenter: parent.verticalCenter
+                            font.pixelSize: 8
+                            wrapMode: Text.Wrap
+                        }
+
+                    }
+
+                    Column {
+                        width: parent.width
+                        visible: root.mode === "join"
+                        spacing: 7
+
+                        Row {
+                            width: parent.width
+                            spacing: 7
+                            Rectangle {
+                                width: 34
+                                height: 34
+                                radius: 11
+                                color: root.surfaceColor
+                                border.width: 1
+                                border.color: root.borderColor
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "↗"
+                                    color: root.iconColor
+                                    font.pixelSize: 18
+                                }
+                            }
+                            Column {
+                                width: parent.width - 44
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 2
+                                Text {
+                                    text: "Join a share"
+                                    color: root.textColor
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                }
+                                Text {
+                                    width: parent.width
+                                    text: "Find a live device or enter its IP address."
+                                    color: root.secondaryColor
+                                    font.pixelSize: 7
+                                    elide: Text.ElideRight
+                                }
+                            }
+                        }
+
+                        Row {
+                            width: parent.width
+                            height: 29
+                            spacing: 6
+                            Rectangle {
+                                width: parent.width - 77
+                                height: 29
+                                radius: 8
+                                color: root.surfaceColor
+                                border.width: 1
+                                border.color: root.borderColor
+                                Text {
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: 9
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: "Host IP or IP:port"
+                                    color: root.mutedColor
+                                    font.pixelSize: 8
+                                    visible: ipInput.text.length === 0
+                                }
+                                TextInput {
+                                    id: ipInput
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 9
+                                    anchors.rightMargin: 8
+                                    verticalAlignment: TextInput.AlignVCenter
+                                    text: root.manualAddress
+                                    color: root.textColor
+                                    selectionColor: root.accentColor
+                                    selectedTextColor: "#FFFFFF"
+                                    font.pixelSize: 8
+                                    selectByMouse: true
+                                    inputMethodHints: Qt.ImhNoPredictiveText
+                                    onTextChanged: root.manualAddress = text
+                                    Keys.onReturnPressed: root.joinAddress()
+                                    Keys.onEnterPressed: root.joinAddress()
+                                }
+                            }
+                            Rectangle {
+                                width: 71
+                                height: 29
+                                radius: 8
+                                color: joinIpMouse.containsMouse ? root.hoverColor : root.surfaceColor
+                                border.width: 1
+                                border.color: root.borderColor
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: root.busy ? "CONNECTING…" : "JOIN IP"
+                                    color: root.textColor
+                                    font.pixelSize: 7
+                                    font.weight: Font.DemiBold
+                                }
+                                MouseArea {
+                                    id: joinIpMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    enabled: !root.busy
+                                    onClicked: root.joinAddress()
+                                }
+                            }
                         }
 
                         Rectangle {
-                            width: 71
-                            height: 27
+                            width: parent.width
+                            height: 31
                             radius: 8
                             color: scanButtonMouse.containsMouse ? root.hoverColor : root.surfaceColor
                             border.width: 1
                             border.color: root.borderColor
                             Text {
                                 anchors.centerIn: parent
-                                text: root.discovering ? "SCANNING…" : "↻ REFRESH"
+                                text: root.discovering ? "SCANNING FOR SHARES…" : "↻  REFRESH NEARBY SHARES"
                                 color: root.textColor
                                 font.pixelSize: 7
                                 font.weight: Font.DemiBold
+                                letterSpacing: 0.3
                             }
                             MouseArea {
                                 id: scanButtonMouse
@@ -455,7 +534,7 @@ Item {
                 width: parent.width
                 height: 17
                 spacing: 5
-                visible: root.mode === "share"
+                visible: root.mode === "share" && !!(root.localSession && root.localSession.active)
                 Text {
                     text: "CONNECTED DEVICES"
                     color: root.textColor
@@ -490,7 +569,7 @@ Item {
             Column {
                 width: parent.width
                 spacing: 5
-                visible: root.mode === "share"
+                visible: root.mode === "share" && !!(root.localSession && root.localSession.active)
 
                 Repeater {
                     model: root.peers
@@ -635,11 +714,47 @@ Item {
                 }
 
                 Text {
-                    visible: root.mode === "share" && root.peers.length === 0
+                    visible: root.mode === "share" && !!(root.localSession && root.localSession.active) && root.peers.length === 0
                     width: parent.width
-                    text: "No connected devices yet. Open Audio Sync on another device, choose Join, then select this share."
+                    text: "No device connected"
                     color: root.mutedColor
                     font.pixelSize: 8
+                }
+            }
+
+            Rectangle {
+                visible: root.mode === "share" && !!(root.localSession && root.localSession.active)
+                width: parent.width
+                height: Math.max(54, addressColumn.implicitHeight + 18)
+                radius: 10
+                color: root.subtleColor
+                border.width: 1
+                border.color: root.borderColor
+
+                Column {
+                    id: addressColumn
+                    anchors.fill: parent
+                    anchors.margins: 9
+                    spacing: 4
+                    Text {
+                        text: "SHARE ADDRESS"
+                        color: root.mutedColor
+                        font.pixelSize: 7
+                        font.weight: Font.DemiBold
+                        font.letterSpacing: 0.6
+                    }
+                    Text {
+                        width: parent.width
+                        text: root.networkInterfaces.length
+                            ? root.networkInterfaces.map(entry => String(entry.name || "LAN") + "  " + String(entry.ip || "") + ":" + root.localPort).join("\n")
+                            : (root.localAddresses.length
+                                ? root.localAddresses.map(address => address + ":" + root.localPort).join("\n")
+                                : "No private IPv4 address detected")
+                        color: root.textColor
+                        font.pixelSize: 8
+                        font.weight: Font.DemiBold
+                        wrapMode: Text.Wrap
+                    }
                 }
             }
 
@@ -761,74 +876,6 @@ Item {
                         || root.discoveryMessage.toLowerCase().includes("failed") ? "#C35C54" : root.mutedColor
                     font.pixelSize: 7
                     wrapMode: Text.Wrap
-                }
-            }
-
-            Row {
-                width: parent.width
-                height: 32
-                spacing: 6
-                visible: root.mode === "join"
-
-                Rectangle {
-                    width: parent.width - 78
-                    height: 30
-                    radius: 8
-                    color: root.surfaceColor
-                    border.width: 1
-                    border.color: root.borderColor
-
-                    Text {
-                        anchors.left: parent.left
-                        anchors.leftMargin: 9
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: "Device IP address"
-                        color: root.mutedColor
-                        font.pixelSize: 8
-                        visible: ipInput.text.length === 0
-                    }
-
-                    TextInput {
-                        id: ipInput
-                        anchors.fill: parent
-                        anchors.leftMargin: 9
-                        anchors.rightMargin: 8
-                        verticalAlignment: TextInput.AlignVCenter
-                        text: root.manualAddress
-                        color: root.textColor
-                        selectionColor: root.accentColor
-                        selectedTextColor: "#FFFFFF"
-                        font.pixelSize: 8
-                        selectByMouse: true
-                        inputMethodHints: Qt.ImhNoPredictiveText
-                        onTextChanged: root.manualAddress = text
-                        Keys.onReturnPressed: root.joinAddress()
-                        Keys.onEnterPressed: root.joinAddress()
-                    }
-                }
-
-                Rectangle {
-                    width: 72
-                    height: 30
-                    radius: 8
-                    color: joinIpMouse.containsMouse ? root.hoverColor : root.subtleColor
-                    border.width: 1
-                    border.color: root.borderColor
-                    Text {
-                        anchors.centerIn: parent
-                        text: "JOIN IP"
-                        color: root.textColor
-                        font.pixelSize: 7
-                        font.weight: Font.DemiBold
-                    }
-                    MouseArea {
-                        id: joinIpMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        enabled: !root.busy
-                        onClicked: root.joinAddress()
-                    }
                 }
             }
 
