@@ -533,11 +533,13 @@ The assistant requires an internet connection and a working Gemini API key. It u
 
 ## LAN Audio Sync
 
-A16EEN's **Tools → Audio Sync** connects nearby A16EEN devices on the same private Wi-Fi/LAN. Discover a device, send a pairing request, and the receiving desktop shows an approval popup. Approval creates a trusted connection; the initiating device can then synchronize shared audio/video and adjust that receiver's master output volume independently.
+A16EEN's **Tools → Audio Sync** uses a clear **Share / Join** flow for nearby devices on the same private Wi-Fi/LAN.
 
-Use **Share current** to mirror the active MPV playback, or **Open media** to choose a local audio/video file. The host streams local media over the LAN with HTTP range support, so receivers do not need a copy of the file and can seek with the session. Playback state is polled and corrected for drift. Multiple paired receivers can join the same session with independent volume levels. Stop sharing or forget a device at any time.
+On the host, open **Share** and choose **Share current** to mirror active MPV playback, or **Open media** to choose a local audio/video file. On the receiving device, open **Join**, scan for active shares, and select the host. The host gets an approval popup; once accepted, playback starts on the joining device and follows the host's playback position and pause state. The host can adjust each receiver's master volume independently. Multiple receivers can join one session.
 
-Pairing is required before control; discovery alone cannot change another device. The feature uses a per-device random credential after the user accepts the request and only accepts private/local-network peers. It synchronizes MPV playback (including the A16EEN Music player); browser tabs and unrelated player apps are not captured automatically.
+Network scanning runs when you first enter **Join** and only runs again when you press **Refresh**; it no longer rescans continuously or after every action. It sends discovery requests to the global broadcast, multicast address, and each active IPv4 interface's directed broadcast. If a network blocks discovery broadcasts, enter the host's private IP address in **Join IP** instead. For discovery and streaming, the local network must allow UDP port 43818 and TCP port 43817 between devices; guest Wi-Fi or client isolation can block device-to-device traffic.
+
+Pairing is required before control; discovery alone cannot change another device. The feature uses a per-device random credential after the host approves the request and only accepts private/local-network peers. It synchronizes MPV playback (including the A16EEN Music player); browser tabs and unrelated player apps are not captured automatically.
 
 ### Build mode: local A16EEN developer agent
 
