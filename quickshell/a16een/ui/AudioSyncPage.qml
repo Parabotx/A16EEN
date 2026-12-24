@@ -183,7 +183,6 @@ Item {
                 root.statusMessage = String(result.message || result.error || (result.ok ? "Updated" : "Action failed"))
                 Qt.callLater(() => {
                     root.refreshStatus()
-                    root.refreshDevices()
                 })
             }
         }
@@ -474,14 +473,14 @@ Item {
                     width: 30
                     height: parent.height
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: root.refreshDevices()
+                    onClicked: root.refreshStatus()
                 }
             }
 
             Column {
                 width: parent.width
                 spacing: 5
-                visible: root.mode === "share" && root.peers.length > 0
+                visible: root.mode === "share"
 
                 Repeater {
                     model: root.peers
@@ -648,7 +647,7 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                 }
                 Text {
-                    text: String(root.availableShares.length) + " found"
+                    text: String(root.unpairedDevices.length) + " found"
                     color: root.mutedColor
                     font.pixelSize: 7
                     anchors.verticalCenter: parent.verticalCenter
@@ -732,7 +731,9 @@ Item {
                         ? "Scanning the local network…"
                         : (!root.hasScanned
                             ? "Tap Refresh to find active shares."
-                            : "No active shares found. Start Share on the other device and make sure both devices are on the same Wi-Fi.")
+                            : (root.availableShares.length > 0
+                                ? "All active shares are already connected."
+                                : "No active shares found. Start Share on the other device and make sure both devices are on the same Wi-Fi."))
                     color: root.mutedColor
                     font.pixelSize: 8
                     wrapMode: Text.Wrap
