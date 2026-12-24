@@ -11,6 +11,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -232,5 +233,137 @@ with tempfile.TemporaryDirectory() as temporary:
     remote = {"position": 12.0, "paused": False, "server_time": 100.0}
     assert abs(audio.target_playback_position(remote, 7.0, client_time=107.3) - 12.3) < 0.001
     assert audio.target_playback_position({"position": 9, "paused": True, "server_time": 50}, 0, 99) == 9
+
+
+    # Discovery targets include the directed broadcast for each active LAN interface.
+    interface_data = [
+        {
+            "ifname": "wlan0", "flags": ["BROADCAST", "UP"],
+            "addr_info": [{
+                "family": "inet", "scope": "global", "local": "192.168.42.15",
+                "prefixlen": 24, "broadcast": "192.168.42.255",
+            }],
+        },
+        {
+            "ifname": "eth0", "flags": ["BROADCAST", "UP"],
+            "addr_info": [{
+                "family": "inet", "scope": "global", "local": "10.20.0.5",
+                "prefixlen": 24, "broadcast": "10.20.0.255",
+            }],
+        },
+        {
+            "ifname": "lo", "flags": ["LOOPBACK", "UP"],
+            "addr_info": [{
+                "family": "inet", "scope": "host", "local": "127.0.0.1",
+                "prefixlen": 8, "broadcast": "127.255.255.255",
+            }],
+        },
+    ]
+    ip_result = SimpleNamespace(returncode=0, stdout=json.dumps(interface_data))
+    with mock.patch.object(audio.subprocess, "run", return_value=ip_result):
+        targets = audio.discovery_broadcast_targets()
+    assert "255.255.255.255" in targets and "239.255.83.16" in targets
+    assert "192.168.42.255" in targets and "10.20.0.255" in targets
+    assert "127.255.255.255" not in targets
+
+    # Discovery verifies the local service and receives remote active-share beacons.
+    discovery_state = audio.new_state()
+    audio.save_state(discovery_state)
+    remote_beacon = {
+        "id": "7" * 32, "name": "Living Room", "port": 43817,
+        "kind": "a16een-audio-sync", "sharing": True, "session_title": "Now playing",
+    }
+
+    class FakeDiscoverySocket:
+        def __init__(self):
+            self.sent = []
+            self.delivered = False
+
+        def setsockopt(self, *args):
+            pass
+
+        def bind(self, address):
+            self.bound = address
+
+        def settimeout(self, value):
+            self.timeout = value
+
+        def sendto(self, packet, address):
+            self.sent.append((packet, address))
+
+        def recvfrom(self, size):
+            if not self.delivered:
+                self.delivered = True
+                return json.dumps(remote_beacon).encode(), ("192.168.42.21", audio.DISCOVERY_PORT)
+            raise audio.socket.timeout()
+
+        def close(self):
+            pass
+
+    fake_udp = FakeDiscoverySocket()
+    fake_socket_api = SimpleNamespace(
+        AF_INET=audio.socket.AF_INET,
+        SOCK_DGRAM=audio.socket.SOCK_DGRAM,
+        SOL_SOCKET=audio.socket.SOL_SOCKET,
+        SO_BROADCAST=audio.socket.SO_BROADCAST,
+        timeout=audio.socket.timeout,
+        socket=lambda *args: fake_udp,
+    )
+    with mock.patch.object(audio, "get_json", return_value={"ok": True}), \\
+         mock.patch.object(audio, "discovery_broadcast_targets", return_value=["192.168.42.255"]), \\
+         mock.patch.object(audio, "socket", fake_socket_api):
+        discovered = audio.discover_devices(timeout=0.2)
+    assert len(discovered) == 1
+    assert discovered[0]["id"] == remote_beacon["id"]
+    assert discovered[0]["ip"] == "192.168.42.21"
+    assert discovered[0]["sharing"] is True and discovered[0]["session_title"] == "Now playing"
+    assert fake_udp.sent[0][1] == ("192.168.42.255", audio.DISCOVERY_PORT)
+
+    with mock.patch.object(audio, "get_json", side_effect=RuntimeError("offline")):
+        try:
+            audio.discover_devices(timeout=0.2)
+            raise AssertionError("discovery must report when the local daemon is not running")
+        except RuntimeError as error:
+            assert "systemctl --user restart a16een-audio-sync.service" in str(error)
+
+    # Join requests are accepted only while this host has an active share.
+    join_state = audio.new_state()
+    audio.save_state(join_state)
+    join_payload = {
+        "request_id": "6" * 32, "request_key": "j" * 40, "sender_id": "5" * 32,
+        "sender_name": "Bedroom Screen", "sender_port": 43817, "mode": "join",
+    }
+    with mock.patch.object(audio, "local_session_state", return_value={"active": True, "title": "Now playing"}):
+        assert audio.handle_pair_request(join_payload, "192.168.42.21")["pending"]
+    assert audio.read_state()["incoming"][0]["mode"] == "join"
+
+    # When the host approves Join, the host remains controller and the joiner is a receiver.
+    with mock.patch.object(audio, "local_session_state", return_value={"active": True, "title": "Now playing"}), \\
+         mock.patch.object(audio, "post_json", return_value={"ok": True}) as join_callback:
+        join_accepted = audio.accept_pairing("6" * 32)
+    assert join_accepted["ok"]
+    join_callback_payload = join_callback.call_args.args[1]
+    assert join_callback_payload["peer_role"] == "receiver"
+    host_peer = next(peer for peer in audio.read_state()["peers"] if peer["id"] == "5" * 32)
+    assert host_peer["role"] == "controller" and host_peer["receiver_id"] == "5" * 32
+
+    # The joining device stores the host as a follower source, not as a controller.
+    join_request_id = "4" * 32
+    join_key = "k" * 40
+    state = audio.new_state()
+    state["outgoing"] = [{
+        "id": join_request_id, "peer_id": "3" * 32, "ip": "192.168.42.21",
+        "port": 43817, "request_key": join_key, "status": "pending",
+        "mode": "join", "created_at": time.time(),
+    }]
+    audio.save_state(state)
+    audio.handle_pair_complete({
+        "request_id": join_request_id, "request_key": join_key, "token": "z" * 48,
+        "peer_id": "3" * 32, "peer_name": "Media Host", "peer_port": 43817,
+        "peer_role": "receiver",
+    }, "192.168.42.21")
+    joining_peer = next(peer for peer in audio.read_state()["peers"] if peer["id"] == "3" * 32)
+    assert joining_peer["role"] == "receiver"
+    assert joining_peer["controller_id"] == "3" * 32
 
 print("A16EEN Audio Sync protocol and security tests passed.")
