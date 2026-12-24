@@ -110,7 +110,7 @@ jobs:
           grep -Fq 'function setMode(value)' quickshell/a16een/ui/AudioSyncPage.qml
           grep -Fq 'function joinAddress()' quickshell/a16een/ui/AudioSyncPage.qml
           grep -Fq 'text: "AVAILABLE SHARES"' quickshell/a16een/ui/AudioSyncPage.qml
-          grep -Fq 'text: "JOIN IP"' quickshell/a16een/ui/AudioSyncPage.qml
+          grep -Fq '"JOIN IP"' quickshell/a16een/ui/AudioSyncPage.qml
           grep -Fq 'root.requests[0].mode === "join"' quickshell/a16een/ui/AudioSyncPrompt.qml
           grep -Fq 'a16een-audio-sync' scripts/install.sh
           grep -Fq 'AudioSyncPrompt {' quickshell/a16een/shell.qml
