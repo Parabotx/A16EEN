@@ -399,6 +399,7 @@ def device_info(port: int = HTTP_PORT) -> dict[str, Any]:
         "name": state["device_name"],
         "port": int(port),
         "addresses": local_ipv4_addresses(),
+        "interfaces": local_ipv4_interfaces(),
         "version": APP_VERSION,
         "kind": "a16een-audio-sync",
         "sharing": bool(session.get("active")),
