@@ -394,12 +394,13 @@ def get_json_retry(url: str, attempts: int = 3, timeout: float = 1.6) -> dict[st
 def device_info(port: int = HTTP_PORT) -> dict[str, Any]:
     state = read_state()
     session = local_session_state(None)
+    interfaces = local_ipv4_interfaces()
     return {
         "id": state["device_id"],
         "name": state["device_name"],
         "port": int(port),
-        "addresses": local_ipv4_addresses(),
-        "interfaces": local_ipv4_interfaces(),
+        "addresses": [item["ip"] for item in interfaces],
+        "interfaces": interfaces,
         "version": APP_VERSION,
         "kind": "a16een-audio-sync",
         "sharing": bool(session.get("active")),
@@ -929,7 +930,7 @@ def start_share(source: str, managed: bool = False) -> dict[str, Any]:
     else:
         current = current_player()
         if not current:
-            raise RuntimeError("No active MPV playback was found. Choose Open media to start a shared player.")
+            raise RuntimeError("No MPV media is playing. Start audio or video in MPV, then press Share.")
         player_socket, info = current
         kind, normalized = normalize_media(info["path"])
         source = normalized
@@ -1567,7 +1568,7 @@ def main(argv: list[str]) -> None:
               "Usage:\n"
               "  a16een-audio-sync daemon\n"
               "  a16een-audio-sync status|discover|pending|peers\n"
-              "  a16een-audio-sync join-ip IP_ADDRESS\n"
+              "  a16een-audio-sync join-ip IP_ADDRESS[:PORT]\n"
               "  a16een-audio-sync request ID IP PORT [DEVICE_NAME] [share|join]\n"
               "  a16een-audio-sync accept|reject REQUEST_ID\n"
               "  a16een-audio-sync share-current|share FILE|pick|stop\n"
@@ -1659,7 +1660,7 @@ def main(argv: list[str]) -> None:
     if action == "share-current":
         current = current_player()
         if not current:
-            raise RuntimeError("No MPV media is playing. Open a media file or use Open media.")
+            raise RuntimeError("No MPV media is playing. Start audio or video in MPV, then press Share.")
         emit(start_share(current[1]["path"], managed=False))
     if action == "stop":
         emit(stop_share())
