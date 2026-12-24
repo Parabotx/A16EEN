@@ -667,6 +667,7 @@ Item {
             Column {
                 width: parent.width
                 spacing: 5
+                visible: root.mode === "join"
                 Repeater {
                     model: root.unpairedDevices
                     delegate: Rectangle {
@@ -751,6 +752,9 @@ Item {
 
                 Text {
                     visible: root.mode === "join" && root.discoveryMessage.length > 0
+                        && (root.discoveryMessage.toLowerCase().includes("not running")
+                            || root.discoveryMessage.toLowerCase().includes("failed")
+                            || root.discoveryMessage.toLowerCase().includes("health check"))
                     width: parent.width
                     text: root.discoveryMessage
                     color: root.discoveryMessage.toLowerCase().includes("not running")
