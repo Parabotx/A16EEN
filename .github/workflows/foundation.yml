@@ -2,7 +2,7 @@ name: A16EEN Foundation Checks
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'feature/**', 'fix/**']
   pull_request:
     branches: [main]
 
