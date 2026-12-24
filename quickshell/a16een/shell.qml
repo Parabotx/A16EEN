@@ -1691,7 +1691,7 @@ ShellRoot {
             root.openQuickToolWindow(id, "")
             return
         }
-        if (["calculator", "monitor", "stash", "data-meter", "screen-time", "reflection", "ai"].includes(id)) {
+        if (["calculator", "monitor", "stash", "data-meter", "screen-time", "reflection", "audio-sync", "ai"].includes(id)) {
             root.openToolsPage(id)
             return
         }
