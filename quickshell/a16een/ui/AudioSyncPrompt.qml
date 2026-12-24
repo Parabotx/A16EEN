@@ -160,7 +160,9 @@ PanelWindow {
 
                 Text {
                     width: parent.width
-                    text: "Wants to sync media and control this device's volume."
+                    text: root.requests[0].mode === "join"
+                        ? "Wants to join your shared media session."
+                        : "Wants to receive synced media from this device."
                     color: palette.secondaryTextColor
                     font.pixelSize: 8
                     wrapMode: Text.Wrap
